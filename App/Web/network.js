@@ -61,11 +61,54 @@
     for(const sub of timingSubs)try{sub?.unsub?.();}catch{}
     timingSubs=[];timingReport(null,true);
   });
+  // Mirror the same save-related notification the ordinary MTS player
+  // receives. The server chooses all wording; never infer a successful save
+  // from a timer, a session ending, or a connection state.
+  let saveSubs=[],saveLast="",saveLastAt=-Infinity;
+  function saveText(value){
+    if(typeof value==="string")return value.slice(0,512).replace(/\s+/g," ").trim();
+    if(!Array.isArray(value)||value.length>512||!value.every(v=>Number.isInteger(v)&&v>=0&&v<=65535))return "";
+    return String.fromCharCode(...value).replace(/\s+/g," ").trim();
+  }
+  function saveNotification(data){
+    if(data?.visibility!=="show")return null;
+    const header=saveText(data.message_header),body=saveText(data.message_body);
+    const message=[header,body].filter(Boolean).join(" · ");
+    if(!/(?:сейв|сохран(?:ен|ён|я|ить|ил|им)|\bsav(?:e|es|ed|ing)\b)/i.test(message))return null;
+    const style=["alert","message","success","attention"].includes(data.style)?data.style:"message";
+    return {text:message.slice(0,700),style};
+  }
+  function saveReport(data){
+    const payload=saveNotification(data);
+    if(!payload)return;
+    const text=JSON.stringify(payload),now=performance.now();
+    // Suppress repeated copies only within a short window; later server
+    // notifications with the same wording are distinct observations.
+    if(text===saveLast&&now-saveLastAt<1500)return;
+    saveLast=text;saveLastAt=now;
+    document.dispatchEvent(new InputEvent("fog-save-notice",{data:text}));
+  }
+  function clearSaveNotice(){
+    saveLast="";saveLastAt=-Infinity;
+    document.dispatchEvent(new InputEvent("fog-save-notice",{data:"null"}));
+  }
+  function subscribeSaves(){
+    if(saveSubs.length||typeof event==="undefined"||typeof event.sub!=="function"||typeof SERVICE_MESSAGE==="undefined")return;
+    saveSubs.push(event.sub(SERVICE_MESSAGE,saveReport));
+    if(typeof CONNECTION_READY!=="undefined")saveSubs.push(event.sub(CONNECTION_READY,clearSaveNotice));
+  }
+  subscribeSaves();
+  window.addEventListener("load",subscribeSaves);
+  window.addEventListener("pageshow",e=>{if(e.persisted){clearSaveNotice();subscribeSaves();}});
+  window.addEventListener("pagehide",()=>{
+    for(const sub of saveSubs)try{sub?.unsub?.();}catch{}
+    saveSubs=[];clearSaveNotice();
+  });
   let previous=new Map(),connection=null,busy=false;
   const report=payload=>document.dispatchEvent(new InputEvent("fog-network-result",{data:JSON.stringify(payload)}));
   document.addEventListener("fog-network-probe",async e=>{
     if(e.data!=="sample"||busy||document.hidden)return;
-    subscribeTiming();
+    subscribeTiming();subscribeSaves();
     busy=true;
     const payload={state:null,ice:null,kbps:null,loss:null,jitter:null};
     try{

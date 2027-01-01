@@ -115,20 +115,34 @@
     light:["Минимум","Move Mouse0 Space"],
     pointer:["Мышь","Up Down Mouse0 Mouse2 Enter"]
   };
-  const fresh=name=>({keys:presets[name][1].split(" "),scale:100,opacity:name==="pad"?58:72,sense:100,dead:17,wide:{},tall:{}});
-  const defaults=()=>({layoutRevision:2,current:"classic",showStats:true,showTimer:true,autoPhysical:true,tap:true,fill:false,profiles:Object.fromEntries(Object.keys(presets).map(n=>[n,fresh(n)]))});
+  const fresh=name=>({keys:presets[name][1].split(" "),scale:100,opacity:name==="pad"?58:72,sense:100,dead:17,leftSense:100,leftDead:17,leftCurve:100,rightCurve:100,wide:{},tall:{}});
+  const defaults=()=>({layoutRevision:2,current:"classic",showStats:true,showTimer:true,showSaves:true,autoPhysical:true,tap:true,fill:false,profiles:Object.fromEntries(Object.keys(presets).map(n=>[n,fresh(n)]))});
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+  // Radial dead zone preserves diagonal direction; 100% curve is linear.
+  function stickOutput(dx,dy,max,dead,sense,curve){
+    if(![dx,dy,max,dead,sense,curve].every(Number.isFinite)||max<=0)return [0,0];
+    const distance=Math.hypot(dx,dy);
+    if(!distance)return [0,0];
+    const zone=clamp(dead/100,.05,.4);
+    const strength=clamp((Math.min(1,distance/max)-zone)/(1-zone),0,1);
+    const value=clamp(Math.pow(strength,clamp(curve/100,.5,2))*clamp(sense/100,.25,2.5),0,1);
+    return [dx/distance*value,dy/distance*value];
+  }
   function parse(raw){
     const prefs=defaults();
     const obj=JSON.parse(raw||"{}");
     if(Object.hasOwn(presets,obj?.current) && !["pad","pointer"].includes(obj.current))prefs.current=obj.current;
-    for(const k of ["tap","showStats","showTimer","autoPhysical","fill"])if(typeof obj?.[k]==="boolean")prefs[k]=obj[k];
+    for(const k of ["tap","showStats","showTimer","showSaves","autoPhysical","fill"])if(typeof obj?.[k]==="boolean")prefs[k]=obj[k];
     for(const name of Object.keys(presets)){
       const incoming=obj?.profiles?.[name],p=prefs.profiles[name];
       if(!incoming)continue;
       const allowed=name==="pad"?new Set(gpCodes):valid;
       if(Array.isArray(incoming.keys))p.keys=[...new Set(incoming.keys.filter(k=>allowed.has(k)))].slice(0,20);
       for(const [key,min,max] of [["scale",70,135],["opacity",25,100],["sense",25,250],["dead",5,40]])
+        if(Number.isFinite(incoming[key]))p[key]=clamp(incoming[key],min,max);
+      // Preserve the old shared dead zone for both sticks when upgrading.
+      p.leftDead=p.dead;
+      for(const [key,min,max] of [["leftDead",5,40],["leftSense",25,250],["leftCurve",50,200],["rightCurve",50,200]])
         if(Number.isFinite(incoming[key]))p[key]=clamp(incoming[key],min,max);
       // Migrate only the previous untouched default opacity. Custom geometry survives.
       if(obj.layoutRevision!==2 && incoming.opacity===88 && incoming.scale===100 &&
@@ -197,6 +211,21 @@
           bad:seen&&streak>=3};
       }
     };
+  }
+  // Only transient text from the official service's own notifications.
+  // Never persist it in preferences or send it to the native application.
+  let lastSaveNotice=null,saveNoticeView=null;
+  if(comp){
+    document.addEventListener("fog-save-notice",e=>{
+      if(typeof e.data!=="string"||e.data.length>5000)return;
+      let v;try{v=JSON.parse(e.data);}catch{return;}
+      if(v===null){lastSaveNotice=null;saveNoticeView?.();return;}
+      if(typeof v?.text!=="string"||!v.text.trim()||v.text.length>700||
+         !["alert","message","success","attention"].includes(v.style))return;
+      lastSaveNotice={text:v.text,style:v.style,at:performance.now()};
+      saveNoticeView?.();
+    });
+    window.addEventListener("pagehide",()=>{lastSaveNotice=null;saveNoticeView?.();});
   }
   const meter=createStreamMeter();
   const networkWorld=comp||(!local&&/(^|\.)remoteplay\.mts\.ru$/i.test(location.hostname));
@@ -545,6 +574,12 @@
     :host(.virtual) .item[data-code="Pad12"],:host(.virtual) .item[data-code="Pad13"],:host(.virtual) .item[data-code="Pad14"],:host(.virtual) .item[data-code="Pad15"]{border-radius:8px;font-size:16px!important}
     #notice{top:auto;bottom:max(15px,env(safe-area-inset-bottom));background:#071224eb;color:white;max-width:40vw;
       box-shadow:0 5px 15px #0002;border-radius:13px;padding:9px 13px;text-align:center;pointer-events:none;line-height:1.35}
+    #saveNotice{position:absolute;left:50%;bottom:calc(var(--safe-bottom) + 40px);transform:translateX(-50%);
+      max-width:min(360px,calc(100% - var(--safe-left) - var(--safe-right) - 16px));width:max-content;
+      padding:7px 11px;background:#0a1726ed;border:1px solid #bbcfdf55;border-radius:12px;z-index:4;
+      color:#edf7ff;font-size:12px;line-height:1.35;text-align:center;pointer-events:none;overflow-wrap:anywhere}
+    #saveNotice[data-style="success"]{border-color:#85e6aa;color:#dcf7dd}
+    #saveNotice[data-style="alert"],#saveNotice[data-style="attention"]{border-color:#ffb48c;color:#ffe4ce}
     #feedback{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;
       text-align:center;background:#091628ed;border-radius:17px;border:1px solid #91fce533;padding:12px 8px;
       width:clamp(168px,25vw,240px);font:500 12px/1.6 -apple-system,system-ui,sans-serif;font-variant-numeric:tabular-nums}
@@ -635,7 +670,7 @@
       </section>
     </div>
     <div class="edit" hidden><button id="back">Назад</button><span>Выберите</span><button id="less">−</button><button id="plus">+</button><button id="done" class="primary">Готово</button></div>
-    <div id="notice" hidden></div>`;
+    <div id="notice" hidden></div><div id="saveNotice" hidden role="status" aria-live="polite"></div>`;
     const $=sel=>root.querySelector(sel);
     const surface=$("#surface"),cursor=$("#cursor"),status=$("output"),panel=$(".shade"),body=$(".body");
     const feedback=$("#feedback"),liveAxes=feedback.querySelectorAll("span"),liveButtons=feedback.querySelector("b");
@@ -685,6 +720,20 @@
       const el=$("#notice");el.textContent=message;el.hidden=false;
       clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>el.hidden=true,2300);
     }
+    let saveToastTimer;
+    function renderSaveNotice(){
+      const el=$("#saveNotice");
+      clearTimeout(saveToastTimer);
+      if(!comp||!prefs.showSaves||draft||!lastSaveNotice){
+        el.hidden=true;return;
+      }
+      const left=8000-(performance.now()-lastSaveNotice.at);
+      if(left<=0){el.hidden=true;return;}
+      el.textContent="МТС: "+lastSaveNotice.text;
+      el.dataset.style=lastSaveNotice.style;el.hidden=false;
+      saveToastTimer=setTimeout(()=>el.hidden=true,left);
+    }
+    saveNoticeView=renderSaveNotice;
     function rect(){return local?{left:0,top:0,width:innerWidth,height:innerHeight}:(window.fogPreview||target).getBoundingClientRect();}
     function point(dx=0,dy=0){
       const r=bounds ||= rect();
@@ -816,8 +865,9 @@
       p.el.querySelector("i").style.transform="translate3d("+u*max*ratio+"px,"+v*max*ratio+"px,0)";
       if(p.k==="LS"||p.k==="RS"){
         const i=p.k==="LS"?0:2;
-        const value=Math.min(1,Math.max(0,(ratio-dead)/(1-dead))*(p.k==="RS"?profile().sense/100:1));
-        gp[i]=u*value;gp[i+1]=v*value;sendValues();
+        const cfg=profile(),left=p.k==="LS";
+        const [ax,ay]=stickOutput(dx,dy,max,left?cfg.leftDead:cfg.dead,left?cfg.leftSense:cfg.sense,left?cfg.leftCurve:cfg.rightCurve);
+        gp[i]=ax;gp[i+1]=ay;sendValues();
         return;
       }
       if(p.k==="Look"){
@@ -855,6 +905,7 @@
       if(!p.k && tap && p.distance<=4 && performance.now()-p.start<300 && !buttons && (direct||prefs.tap)){
         mouse("mousedown");mouse("mouseup");
       }
+      try{if(p.el.hasPointerCapture?.(id))p.el.releasePointerCapture(id);}catch{}
     }
     function releaseAll(){
       for(const id of [...pointers.keys()])release(id);
@@ -862,7 +913,16 @@
         for(const [idx,timer] of shortTaps){clearTimeout(timer);gp[idx]=0;}
         shortTaps.clear();sendValues();
       }
-      drag=null;rx=ry=0;
+      // Always neutralize orphaned actions when switching modes, hiding,
+      // or cancelling touches, even if WebKit omitted an end event.
+      for(const k of owners.keys())signal(k,false);
+      owners.clear();
+      if(gp.some(Boolean)){gp.fill(0);sendValues();}
+      for(const k of [...held])keyboard(k,false);
+      for(const b of [0,1,2])if(buttons&[1,4,2][b])mouse("mouseup",b);
+      const oldDrag=drag;drag=null;
+      try{if(oldDrag?.el.hasPointerCapture?.(oldDrag.id))oldDrag.el.releasePointerCapture(oldDrag.id);}catch{}
+      rx=ry=0;
     }
     function makeKey(k){
       const el=document.createElement("button");
@@ -954,7 +1014,9 @@
       }
     }
     function closeExtra(){
-      $(".extra").hidden=true;$(".extra").replaceChildren();
+      const extra=$(".extra");
+      for(const [id,p] of pointers)if(extra.contains(p.el))release(id);
+      extra.hidden=true;extra.replaceChildren();
       $("#more").setAttribute("aria-expanded","false");
     }
     function redraw(){
@@ -979,6 +1041,7 @@
       $(".bar").hidden=moving||!panel.hidden;
       $(".edit").hidden=!moving;
       status.hidden=!prefs.showStats&&!local;
+      renderSaveNotice();
       host.classList.toggle("moving",moving);
       drawKeys();
     }
@@ -1014,6 +1077,7 @@
       if(!el||!panel.hidden)return;
       const k=el.dataset.code||el.dataset.key;
       consume(e);
+      if(pointers.has(e.pointerId))release(e.pointerId);
       if(moving){
         if(!k||drag)return;
         selected=k;
@@ -1055,13 +1119,20 @@
       p.x=e.clientX;p.y=e.clientY;p.distance+=Math.hypot(dx,dy);
       if(direct)aim(p.x,p.y);else look(dx,dy);
     });
-    for(const name of ["pointerup","pointercancel","lostpointercapture"]){
-      root.addEventListener(name,e=>{
-        if(e.pointerId===drag?.id){drag=null;return;}
-        if(!pointers.has(e.pointerId))return;
-        consume(e);release(e.pointerId,name==="pointerup");
-      });
+    function finishPointer(e){
+      if(e.pointerId===drag?.id){drag=null;return;}
+      if(!pointers.has(e.pointerId))return;
+      consume(e);release(e.pointerId,e.type==="pointerup");
     }
+    for(const name of ["pointerup","pointercancel","lostpointercapture"])root.addEventListener(name,finishPointer);
+    // Fallback when pointer capture fails or an end event lands outside
+    // the shadow root. Never cancel touches that our controls do not own.
+    function outsidePointerEnd(e){
+      if(e.composedPath().includes(root))return;
+      if(drag?.id===e.pointerId){drag=null;return;}
+      if(pointers.has(e.pointerId)){consume(e);release(e.pointerId,false);}
+    }
+    for(const name of ["pointerup","pointercancel"])window.addEventListener(name,outsidePointerEnd,true);
     // Settings are edited in a draft. No game inputs are sent during editing.
     function setTitle(){
       const p=profile();
@@ -1131,14 +1202,32 @@
       }else if(tab===2){
         slider("Размер","scale",70,135,5);
         slider("Видимость","opacity",25,100,1);
-        if(!direct)slider("Обзор","sense",25,250,5);
-        slider("Мёртвая зона","dead",5,40,1);
+        if(virtual){
+          slider("Левый стик · чувствительность","leftSense",25,250,5);
+          slider("Левый стик · мёртвая зона","leftDead",5,40,1);
+          slider("Левый стик · кривая","leftCurve",50,200,5);
+          slider("Правый стик · чувствительность","sense",25,250,5);
+          slider("Правый стик · мёртвая зона","dead",5,40,1);
+          slider("Правый стик · кривая","rightCurve",50,200,5);
+          paragraph("Кривая: 100% — линейная, больше 100% — точнее около центра, меньше 100% — резче. Настройки относятся только к сенсорному геймпаду.");
+        }else if(!physical){
+          if(!direct)slider("Обзор","sense",25,250,5);
+          slider("Мёртвая зона","dead",5,40,1);
+        }
         if(comp||local)switcher("Автоскрытие при подключении геймпада","autoPhysical");
         if(!direct&&!virtual)switcher("Касание для ЛКМ","tap");
         paragraph("В «Расставить» выберите отдельную кнопку и меняйте её размер с помощью − и +. Положение для каждой ориентации своё.");
       }else{
         const s=siteStats();
         const header=document.createElement("h4");header.textContent=s||"Статистика МТС появится при трансляции";body.append(header);
+        let saveDetail=null;
+        if(comp){
+          switcher("Уведомления о сейвах МТС","showSaves");
+          const detail=document.createElement("details"),title=document.createElement("summary");
+          title.textContent="Последнее уведомление о сохранении";
+          saveDetail=document.createElement("p");detail.append(title,saveDetail);body.append(detail);
+          paragraph("Показывается сообщение сервера, а не проверка файлов игры. Если уведомления выключены на сайте или сервер не поддерживает сейвы, статус может отсутствовать.");
+        }
         if(networkWorld){
           const actions=document.createElement("div");actions.className="options";body.append(actions);
           const recover=button(actions,"Возобновить видео",async()=>{
@@ -1177,6 +1266,7 @@
           networkView=()=>{
             if(panel.hidden||tab!==3)return;
             header.textContent=statusLabels[connectionStatus]+" · "+(siteStats()||"");
+            if(saveDetail)saveDetail.textContent=lastSaveNotice?.text||"Подтверждённое уведомление МТС пока не получено.";
             if(details.open)diagnostic.textContent=networkReport();
             if(charts.open){
               const now=performance.now(),recent=history.filter(e=>now-e.time<=120000);
@@ -1335,11 +1425,12 @@
     function center(){bounds=null;x=y=undefined;point();redraw();}
     function stop(){
       if(stopped)return;
-      stopped=true;networkView=null;
+      stopped=true;networkView=null;saveNoticeView=null;clearTimeout(saveToastTimer);
       releaseAll();syncPad(false);syncHardware(false);document.removeEventListener("foghardware-status",hardwareReply);document.documentElement.removeAttribute("data-fog-fill");clearInterval(timer);clearTimeout(noticeTimer);
       if(draft){prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;physical=draft.physical;}
       controller=null;
       window.removeEventListener("blur",releaseAll);
+      for(const name of ["pointerup","pointercancel"])window.removeEventListener(name,outsidePointerEnd,true);
       window.removeEventListener("resize",center);
       window.removeEventListener("pagehide",stop);
       document.removeEventListener("visibilitychange",releaseAll);
