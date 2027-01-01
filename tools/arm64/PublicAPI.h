@@ -313,6 +313,7 @@ static inline double CGRectGetMidX(CGRect r) { return r.origin.x+r.size.width/2;
 @property BOOL enabled;
 @end
 @interface UIViewController (FogScreen)
+- (void)loadViewIfNeeded;
 - (void)viewDidLayoutSubviews;
 - (void)viewWillDisappear:(BOOL)animated;
 - (void)setNeedsStatusBarAppearanceUpdate;

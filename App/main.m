@@ -69,6 +69,13 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
 @end
 
 @implementation FogScreenController
+@synthesize browser = _browser;
+// Access to the embedded WKWebView must not depend on the asynchronous push
+// transition. Before 0.3.1 the view getter implicitly loaded the controller.
+- (WKWebView *)browser {
+    if (!_browser) [self loadViewIfNeeded];
+    return _browser;
+}
 - (WKContentWorld *)screenWorld { return [WKContentWorld pageWorld]; }
 
 - (void)installBrowser:(WKWebView *)web {
@@ -177,6 +184,8 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
 @end
 
 @interface LauncherController : FogScreenController <WKNavigationDelegate, WKUIDelegate>
+@property (nonatomic, strong) NSURLRequest *lastStreamRequest;
+- (void)openStreamURL:(NSURL *)url;
 @end
 
 @interface StreamController : LauncherController
@@ -312,7 +321,7 @@ static NSURL *pastedURL(NSString *value) {
             }
             StreamController *controller = [StreamController new];
             [self.navigationController pushViewController:controller animated:YES];
-            [controller.browser loadRequest:[NSURLRequest requestWithURL:url]];
+            [controller openStreamURL:url];
         }]];
     [self presentViewController:prompt animated:YES completion:nil];
 }
@@ -389,9 +398,19 @@ static NSURL *pastedURL(NSString *value) {
     if (self.browser.canGoBack) [self.browser goBack];
     else [self home];
 }
+- (void)openStreamURL:(NSURL *)url {
+    if (!streamURL(url)) return;
+    [self loadViewIfNeeded];
+    self.lastStreamRequest = [NSURLRequest requestWithURL:url];
+    self.navigationItem.title = @"Загрузка…";
+    [self.browser loadRequest:self.lastStreamRequest];
+}
 - (void)refresh {
     if (self.browser.URL) [self.browser reload];
-    else if (!self.standalone) [self home];
+    else if (self.lastStreamRequest) {
+        self.navigationItem.title = @"Загрузка…";
+        [self.browser loadRequest:self.lastStreamRequest];
+    } else if (!self.standalone) [self home];
 }
 
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -419,7 +438,7 @@ static NSURL *pastedURL(NSString *value) {
             handler:^(UIAlertAction *item) {
                 SiteStreamController *player = [SiteStreamController new];
                 [self.navigationController pushViewController:player animated:YES];
-                [player.browser loadRequest:[NSURLRequest requestWithURL:url]];
+                [player openStreamURL:url];
             }]];
         [choice addAction:[UIAlertAction actionWithTitle:@"Открыть через iOS" style:UIAlertActionStyleDefault
             handler:^(UIAlertAction *item) {
@@ -451,6 +470,7 @@ static NSURL *pastedURL(NSString *value) {
 
 - (void)webView:(WKWebView *)web didStartProvisionalNavigation:(WKNavigation *)navigation {
     [self exitGameScreen];
+    self.navigationItem.title = @"Загрузка…";
 }
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
     web.allowsBackForwardNavigationGestures = !self.gameScreen && !self.standalone && !computerPage(web.URL);
