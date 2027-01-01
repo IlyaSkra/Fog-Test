@@ -62,6 +62,7 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
 @property (nonatomic) NSUInteger screenRequest;
 @property (nonatomic) BOOL ownsIdleTimer;
 @property (nonatomic) BOOL safeInsetsSent;
+@property (nonatomic) BOOL hapticVisible;
 @property (nonatomic) UIEdgeInsets lastSafeInsets;
 #if FOG_GAMECONTROLLER
 @property (nonatomic, strong) NSTimer *hardwareTimer;
@@ -259,8 +260,11 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
     [self sendHardwareFrame];
 }
 - (void)hardwareResign:(NSNotification *)note { [self stopHardwareTimer]; }
+#endif
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    self.hapticVisible = YES;
+#if FOG_GAMECONTROLLER
     if (!self.hardwareObserving) {
         self.hardwareObserving = YES;
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -270,8 +274,8 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
         [center addObserver:self selector:@selector(hardwareResign:) name:UIApplicationWillResignActiveNotification object:nil];
     }
     [self hardwareChanged:nil];
-}
 #endif
+}
 - (void)updateStreamAwake:(BOOL)active {
     UIApplication *app = [UIApplication sharedApplication];
     if (active && self.navigationController.topViewController == self &&
@@ -285,6 +289,7 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
 }
 - (void)viewWillDisappear:(BOOL)animated {
     [self updateStreamAwake:NO];
+    self.hapticVisible = NO;
 #if FOG_GAMECONTROLLER
     [self stopHardwareTimer];
     if (self.hardwareObserving) {
@@ -322,6 +327,49 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
 }
 @end
 
+// A local haptic tap is an app UI effect only. The handler is restricted to the
+// isolated controls world, not a service page or its frames. It has no settings,
+// network calls, or input history; a weak owner avoids retaining the controller.
+@interface FogHaptic : NSObject <WKScriptMessageHandler>
+@property (nonatomic, weak) FogScreenController *owner;
+@property (nonatomic, strong) UIImpactFeedbackGenerator *generator;
+@property (nonatomic) NSTimeInterval lastTap;
+@end
+@implementation FogHaptic
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    if (![NSThread isMainThread] || ![message.name isEqualToString:@"fogHaptic"] ||
+        ![message.world isEqual:[WKContentWorld defaultClientWorld]] ||
+        !message.frameInfo.isMainFrame || ![message.body isKindOfClass:[NSString class]] ||
+        ![message.body isEqualToString:@"tap"]) return;
+    FogScreenController *owner = self.owner;
+    if (!owner || !owner.hapticVisible || !owner.viewIfLoaded.window ||
+        owner.navigationController.topViewController != owner || owner.presentedViewController ||
+        [UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
+    WKWebView *web = owner.browser;
+    if (!web || message.webView != web) return;
+    NSURL *url = message.frameInfo.request.URL;
+    NSURL *current = web.URL;
+    NSURL *local = resource(@"test", @"html");
+    BOOL test = local && url.isFileURL && current.isFileURL &&
+        [url.path isEqualToString:local.path] && [current.path isEqualToString:local.path];
+    if (!test && (!computerPage(url) || !computerPage(current) || ![url isEqual:current])) return;
+    // Monotonic time, one light impact at most every 80 ms (no queued feedback).
+    NSTimeInterval now = [NSProcessInfo processInfo].systemUptime;
+    if (self.lastTap > 0 && now - self.lastTap < .08) return;
+    self.lastTap = now;
+    if (!self.generator) self.generator = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [self.generator impactOccurred];
+}
+@end
+
+static void addHaptic(WKWebViewConfiguration *config, FogScreenController *owner) {
+    FogHaptic *handler = [FogHaptic new];
+    handler.owner = owner;
+    [config.userContentController addScriptMessageHandler:handler
+        contentWorld:[WKContentWorld defaultClientWorld] name:@"fogHaptic"];
+}
+
 // The free check is a separate, local-only page. Keep the existing browser alive.
 @interface TestController : FogScreenController
 @end
@@ -334,6 +382,22 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
     self.navigationItem.title = @"Проверка iPhone";
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     addPadStorage(config, [WKContentWorld pageWorld]);
+    addHaptic(config, self);
+    // The local test keeps its existing bundled page-world control script.
+    // Forward only its dedicated local event, synchronously associated with a
+    // real pointerdown, through the isolated handler. Never inject this relay
+    // in the actual remote player's web view.
+    NSString *localHapticRelay =
+        @"if(location.protocol==='file:' && location.pathname.endsWith('/test.html')){"
+        @"let pointerAt=-Infinity;"
+        @"document.addEventListener('pointerdown',e=>{if(e.isTrusted)pointerAt=performance.now()},true);"
+        @"document.addEventListener('fog-local-haptic',()=>{"
+        @"if(performance.now()-pointerAt>150)return;pointerAt=-Infinity;"
+        @"window.webkit?.messageHandlers?.fogHaptic?.postMessage('tap');});}";
+    WKUserScript *localHaptic = [[WKUserScript alloc] initWithSource:localHapticRelay
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES
+        inContentWorld:[WKContentWorld defaultClientWorld]];
+    [config.userContentController addUserScript:localHaptic];
     config.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
     config.allowsInlineMediaPlayback = YES;
     config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
@@ -405,6 +469,7 @@ static NSURL *pastedURL(NSString *value) {
         [config.userContentController addUserScript:userScript];
     }
     addPadStorage(config, [WKContentWorld defaultClientWorld]);
+    addHaptic(config, self);
     FogPlaybackActivity *activity = [FogPlaybackActivity new];
     activity.owner = self;
     [config.userContentController addScriptMessageHandlerWithReply:activity

@@ -22,7 +22,7 @@ const renderCtx={prefs:{miniHud:true,showStats:true,showTimer:true},local:false,
   status:elem(),miniHUD:elem(),hudDisplay:"65 мс · 60 FPS",hudIssueText:"",moving:false,hudOnly:false,
   $:s=>nodes[s],sessionRemaining:()=>renderCtx.remaining,formatSession:x=>String(x),positionHUD:()=>{},
   remaining:123};
-const render=vm.runInNewContext(code.slice(code.indexOf("    function renderHUD()"),code.indexOf("    let hardwareStatus="))+";renderHUD",renderCtx);
+const render=vm.runInNewContext(code.slice(code.indexOf("    function renderHUD()"),code.indexOf("    const inputMeter="))+";renderHUD",renderCtx);
 render();assert.equal(renderCtx.status.hidden,true);assert.equal(nodes["#sessionTime"].hidden,true);
 assert.equal(renderCtx.miniHUD.hidden,false);assert.equal(nodes["#hudTime"].textContent,"МТС 123");
 renderCtx.remaining=null;render();

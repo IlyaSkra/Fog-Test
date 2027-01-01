@@ -8,6 +8,16 @@
     const inbound=[...reports.values()].filter(r=>r.type==="inbound-rtp"&&(r.kind==="video"||r.mediaType==="video"));
     const next=new Map();
     for(const r of inbound)next.set(r.id,{time:n(r.timestamp),bytes:n(r.bytesReceived),received:n(r.packetsReceived),lost:n(r.packetsLost),jitter:n(r.jitter)});
+    // Count only nonnegative deltas of already observed inbound video
+    // counters. A new stream/counter reset establishes a new baseline.
+    let bytesDelta=null,matched=0;
+    for(const [id,p] of next){
+      const q=previous.get(id);
+      if(!q||!Number.isSafeInteger(q.bytes)||!Number.isSafeInteger(p.bytes)||
+         q.bytes<0||p.bytes<q.bytes||p.time===null||q.time===null||p.time<=q.time)continue;
+      bytesDelta=(bytesDelta??0)+(p.bytes-q.bytes);matched++;
+    }
+    if(!matched||!Number.isSafeInteger(bytesDelta))bytesDelta=null;
     let kbps=null,loss=null;
     if(next.size&&previous.size===next.size&&[...next.keys()].every(id=>previous.has(id))){
       let rates=0,received=0,lost=0,rateOK=true,lossOK=true;
@@ -23,7 +33,7 @@
       if(lossOK&&received+lost>0)loss=100*lost/(received+lost);
     }
     const jitter=[...next.values()].filter(v=>v.jitter!==null&&v.jitter>=0).map(v=>v.jitter*1000);
-    return {next,kbps,loss,jitter:jitter.length?Math.max(...jitter):null};
+    return {next,kbps,loss,bytesDelta,jitter:jitter.length?Math.max(...jitter):null};
   }
   // Subscribe to the player's own timing updates. No extra API calls, no
   // billing or session action, no payment or session identifiers.
@@ -104,8 +114,10 @@
     for(const sub of saveSubs)try{sub?.unsub?.();}catch{}
     saveSubs=[];clearSaveNotice();
   });
-  let previous=new Map(),connection=null,busy=false;
-  const report=payload=>document.dispatchEvent(new InputEvent("fog-network-result",{data:JSON.stringify(payload)}));
+  let previous=new Map(),connection=null,busy=false,observedVideoBytes=null;
+  const report=payload=>document.dispatchEvent(new InputEvent("fog-network-result",{
+    data:JSON.stringify({...payload,videoBytes:observedVideoBytes})
+  }));
   document.addEventListener("fog-network-probe",async e=>{
     if(e.data!=="sample"||busy||document.hidden)return;
     subscribeTiming();subscribeSaves();
@@ -127,6 +139,10 @@
         if(api.getConnection()!==pc||connection!==pc||document.hidden){previous=new Map();return;}
         const d=videoStatsDelta(previous,stats);
         previous=d.next;payload.kbps=d.kbps;payload.loss=d.loss;payload.jitter=d.jitter;
+        if(d.bytesDelta!==null){
+          const next=(observedVideoBytes??0)+d.bytesDelta;
+          if(Number.isSafeInteger(next))observedVideoBytes=next;
+        }
       }
       report(payload);
     }catch{report(payload);}

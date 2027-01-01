@@ -116,7 +116,7 @@
     pointer:["Мышь","Up Down Mouse0 Mouse2 Enter"]
   };
   const fresh=name=>({keys:presets[name][1].split(" "),scale:100,opacity:name==="pad"?58:72,sense:100,dead:17,leftSense:100,leftDead:17,leftCurve:100,rightCurve:100,wide:{},tall:{}});
-  const defaults=()=>({layoutRevision:2,current:"classic",showStats:true,showTimer:true,showSaves:true,miniHud:false,hudWide:[0,0],hudTall:[0,0],autoPhysical:true,tap:true,fill:false,profiles:Object.fromEntries(Object.keys(presets).map(n=>[n,fresh(n)]))});
+  const defaults=()=>({layoutRevision:2,current:"classic",showStats:true,showTimer:true,showSaves:true,miniHud:false,hudWide:[0,0],hudTall:[0,0],inputDiag:false,haptic:false,autoPhysical:true,tap:true,fill:false,profiles:Object.fromEntries(Object.keys(presets).map(n=>[n,fresh(n)]))});
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
   // HUD coordinates are normalized to the remaining safe-area space after
   // measuring the HUD, so rotation and Dynamic Island cannot clip it.
@@ -143,7 +143,7 @@
     const prefs=defaults();
     const obj=JSON.parse(raw||"{}");
     if(Object.hasOwn(presets,obj?.current) && !["pad","pointer"].includes(obj.current))prefs.current=obj.current;
-    for(const k of ["tap","showStats","showTimer","showSaves","miniHud","autoPhysical","fill"])if(typeof obj?.[k]==="boolean")prefs[k]=obj[k];
+    for(const k of ["tap","showStats","showTimer","showSaves","miniHud","inputDiag","haptic","autoPhysical","fill"])if(typeof obj?.[k]==="boolean")prefs[k]=obj[k];
     for(const key of ["hudWide","hudTall"]){
       const xy=obj?.[key];
       if(Array.isArray(xy)&&xy.length===2&&xy.every(Number.isFinite))
@@ -195,6 +195,29 @@
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)readPrefs();});
   // No network requests: use the player's own displayed RTT and browser
   // playback counters. Dropped video frames are not WebRTC packet loss.
+  // Local event timestamp to completed handler, not remote response time.
+  // Samples and counts live only in memory. No individual key values stored.
+  function createInputMeter(){
+    let samples=[],events=0,invalid=0,cancels=0,maxTouches=0,stickEvents=0;
+    return {
+      reset(){samples=[];events=invalid=cancels=maxTouches=stickEvents=0;},
+      record(stamp,now,timeOrigin,touches,kind,isStick){
+        if(!Number.isFinite(now))return;
+        events++;maxTouches=Math.max(maxTouches,touches);
+        if(kind==="cancel")cancels++;
+        if(isStick)stickEvents++;
+        const t=stamp>1e11?stamp-timeOrigin:stamp;
+        const ms=now-t;
+        if(!Number.isFinite(stamp)||stamp<=0||!Number.isFinite(ms)||ms<0||ms>5000){invalid++;return;}
+        samples.push(ms);if(samples.length>240)samples.shift();
+      },
+      summary(){
+        const sorted=samples.slice().sort((a,b)=>a-b);
+        const percentile=p=>sorted.length?sorted[Math.ceil(p*sorted.length)-1]:null;
+        return {events,invalid,cancels,maxTouches,stickEvents,samples:sorted.length,p50:percentile(.5),p95:percentile(.95),max:sorted.at(-1)??null};
+      }
+    };
+  }
   function createStreamMeter(){
     let prev=null,seen=false,streak=0,stalls=0,freezeStreak=0,samples=[];
     return {
@@ -251,7 +274,7 @@
   const finite=n=>Number.isFinite(n)?n:null;
   const isOffline=()=>typeof navigator!=="undefined"&&navigator.onLine===false;
   const rtcStates=new Set(["new","checking","connecting","connected","completed","disconnected","failed","closed"]);
-  let rtc=null,rtcAt=-Infinity,networkView=null;
+  let rtc=null,rtcAt=-Infinity,networkView=null,observedVideoBytes=null;
   const history=[];
   function appendHistory(now,values){
     history.push({time:now,...values});
@@ -275,6 +298,7 @@
       rtc={state:rtcStates.has(data.state)?data.state:null,ice:rtcStates.has(data.ice)?data.ice:null,
         kbps:metric(data.kbps,10000000),loss:metric(data.loss,100),jitter:metric(data.jitter,60000)};
       rtcAt=performance.now();
+      if(Number.isSafeInteger(data.videoBytes)&&data.videoBytes>=0)observedVideoBytes=data.videoBytes;
     }catch{}
   });
   const currentRTC=()=>performance.now()-rtcAt<=6500?rtc:null;
@@ -443,6 +467,13 @@
     const hours=Math.floor(seconds/3600),mins=Math.floor(seconds/60)%60,secs=seconds%60;
     return (hours?hours+":"+String(mins).padStart(2,"0"):String(mins))+":"+String(secs).padStart(2,"0");
   }
+  function videoUsage(bytes,kbps){
+    const fmt=n=>n>=1000?(n/1000).toFixed(2)+" ГБ":n.toFixed(1)+" МБ";
+    const measured=Number.isSafeInteger(bytes)&&bytes>=0?fmt(bytes/1e6):"нет данных";
+    const hourly=Number.isFinite(kbps)&&kbps>=0?"≈ "+fmt(kbps*3600/8000)+"/ч":"нет данных";
+    return ["Видео за время наблюдения: "+measured,"При текущем битрейте: "+hourly,
+      "Только входящие видеоданные WebRTC; звук, служебный трафик и пропущенные интервалы не учтены."].join("\n");
+  }
   function networkReport(){
     if(!networkWorld)return "Откройте веб-трансляцию МТС.";
     const n=networkNow,peer=currentRTC(),rows=[statusLabels[connectionStatus]];
@@ -458,6 +489,7 @@
     if(peer?.state||peer?.ice)rows.push("WebRTC: "+[peer.state,peer.ice].filter(Boolean).join(" / "));
     rows.push("Входящий видеобитрейт: "+metric(peer?.kbps==null?null:peer.kbps/1000," Мбит/с",2),
       "Потери видеопакетов: "+metric(peer?.loss,"%",2),"RTP-джиттер: "+metric(peer?.jitter," мс",1));
+    if(comp)rows.push(videoUsage(observedVideoBytes,peer?.kbps));
     if(lastRecovery!==null)rows.push("Возврат кадров: "+(lastRecovery/1000).toFixed(1)+" с от обнаружения сбоя. Восстановлений: "+recoveries);
     else if(troubleSince!==null)rows.push("Сбой наблюдается "+Math.round((performance.now()-troubleSince)/1000)+" с.");
     if(recoveryNote)rows.push(recoveryNote);
@@ -740,6 +772,26 @@
       placeholder.hidden=!(moving&&hudOnly&&empty);
       miniHUD.hidden=!useHUD||!panel.hidden||(moving&&!hudOnly)||(empty&&!hudOnly);
       positionHUD();
+    }
+    const inputMeter=createInputMeter();
+    function recordInput(e,kind,isStick,touches=pointers.size){
+      if(!prefs.inputDiag||draft||moving||!e.isTrusted||e.pointerType!=="touch")return;
+      inputMeter.record(e.timeStamp,performance.now(),performance.timeOrigin,touches,kind,isStick);
+    }
+    function inputReport(){
+      const m=inputMeter.summary(),fmt=v=>Number.isFinite(v)?v.toFixed(1)+" мс":"нет данных";
+      return ["Событий касания: "+m.events+" · на стиках: "+m.stickEvents,
+        "Одновременно пальцев: "+m.maxTouches+" · отмен: "+m.cancels,
+        "Замеров: "+m.samples+" · нет отметки времени: "+m.invalid,
+        "Медиана: "+fmt(m.p50),"95% не дольше: "+fmt(m.p95),"Максимум: "+fmt(m.max)].join("\n");
+    }
+    function tapHaptic(e,k){
+      if(!prefs.haptic||!k||stick(k)||draft||moving||!e.isTrusted||e.pointerType!=="touch")return;
+      try{
+        const bridge=window.webkit?.messageHandlers?.fogHaptic;
+        if(bridge)bridge.postMessage("tap")?.catch?.(()=>{});
+        else if(local)document.dispatchEvent(new Event("fog-local-haptic"));
+      }catch{}
     }
     let hardwareStatus="none",hardwareLinked=false,autoReturn=false;
     const hardwareAvailable=()=>hardwareStatus!=="none"&&hardwareStatus!=="bridge-error";
@@ -1168,6 +1220,10 @@
         else if(direct)aim(p.x,p.y);
       }
       try{el.setPointerCapture(e.pointerId);}catch{}
+      if(!moving&&pointers.has(e.pointerId)){
+        recordInput(e,"down",stick(k));
+        tapHaptic(e,k);
+      }
     });
     root.addEventListener("pointermove",e=>{
       if(drag?.id===e.pointerId){
@@ -1188,17 +1244,22 @@
       const p=pointers.get(e.pointerId);
       if(!p)return;
       consume(e);
-      if(stick(p.k)){moveStick(p,e);return;}
-      if(p.k==="Pad6"||p.k==="Pad7"){trigger(p,e);return;}
-      if(p.k)return;
-      const dx=e.clientX-p.x,dy=e.clientY-p.y;
-      p.x=e.clientX;p.y=e.clientY;p.distance+=Math.hypot(dx,dy);
-      if(direct)aim(p.x,p.y);else look(dx,dy);
+      if(stick(p.k))moveStick(p,e);
+      else if(p.k==="Pad6"||p.k==="Pad7")trigger(p,e);
+      else if(!p.k){
+        const dx=e.clientX-p.x,dy=e.clientY-p.y;
+        p.x=e.clientX;p.y=e.clientY;p.distance+=Math.hypot(dx,dy);
+        if(direct)aim(p.x,p.y);else look(dx,dy);
+      }
+      recordInput(e,"move",stick(p.k));
     });
     function finishPointer(e){
       if(e.pointerId===drag?.id){drag=null;return;}
-      if(!pointers.has(e.pointerId))return;
+      const p=pointers.get(e.pointerId);
+      if(!p)return;
+      const count=pointers.size;
       consume(e);release(e.pointerId,e.type==="pointerup");
+      recordInput(e,e.type==="pointerup"?"up":"cancel",stick(p.k),count);
     }
     for(const name of ["pointerup","pointercancel","lostpointercapture"])root.addEventListener(name,finishPointer);
     // Fallback when pointer capture fails or an end event lands outside
@@ -1206,7 +1267,8 @@
     function outsidePointerEnd(e){
       if(e.composedPath().includes(root))return;
       if(drag?.id===e.pointerId){drag=null;return;}
-      if(pointers.has(e.pointerId)){consume(e);release(e.pointerId,false);}
+      const p=pointers.get(e.pointerId);
+      if(p){const count=pointers.size;consume(e);release(e.pointerId,false);recordInput(e,"cancel",stick(p.k),count);}
     }
     for(const name of ["pointerup","pointercancel"])window.addEventListener(name,outsidePointerEnd,true);
     // Settings are edited in a draft. No game inputs are sent during editing.
@@ -1292,6 +1354,12 @@
         }
         if(comp||local)switcher("Автоскрытие при подключении геймпада","autoPhysical");
         if(!direct&&!virtual)switcher("Касание для ЛКМ","tap");
+        if(comp||local)switcher("Тактильный отклик кнопок","haptic");
+        const diagTitle=document.createElement("h4");diagTitle.textContent="Диагностика ввода";body.append(diagTitle);
+        switcher("Измерять сенсорный отклик","inputDiag");
+        const diag=paragraph(inputReport());diag.style.whiteSpace="pre-line";
+        button(body,"Очистить измерения",()=>{inputMeter.reset();diag.textContent=inputReport();});
+        paragraph("Включите замеры, нажмите «Готово», поиграйте и снова откройте «Отклик». Измеряется время от события касания до завершения локального обработчика (последние 240 замеров). Не включает сеть, обработку на ПК и вывод кадра. Работает и в локальном тесте.");
         paragraph("В «Расставить» выберите отдельную кнопку и меняйте её размер с помощью − и +. Положение для каждой ориентации своё.");
       }else{
         const s=siteStats();
@@ -1319,6 +1387,13 @@
           };
           reflectResume();
           paragraph("Возобновляет лишь существующую видеодорожку после возврата сети. Не открывает новую аренду.");
+          let usage=null;
+          if(comp){
+            const traffic=document.createElement("details"),trafficTitle=document.createElement("summary");
+            trafficTitle.textContent="Расход видеоданных";
+            usage=document.createElement("p");usage.style.whiteSpace="pre-line";
+            traffic.append(trafficTitle,usage);body.append(traffic);
+          }
           const details=document.createElement("details"),summary=document.createElement("summary"),diagnostic=document.createElement("p");
           summary.textContent="Подробные показатели";diagnostic.style.whiteSpace="pre-line";
           details.append(summary,diagnostic);body.append(details);
@@ -1343,6 +1418,7 @@
             if(panel.hidden||tab!==3)return;
             header.textContent=statusLabels[connectionStatus]+" · "+(siteStats()||"");
             if(saveDetail)saveDetail.textContent=lastSaveNotice?.text||"Подтверждённое уведомление МТС пока не получено.";
+            if(usage)usage.textContent=videoUsage(observedVideoBytes,currentRTC()?.kbps);
             if(details.open)diagnostic.textContent=networkReport();
             if(charts.open){
               const now=performance.now(),recent=history.filter(e=>now-e.time<=120000);
