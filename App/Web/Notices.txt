@@ -1,0 +1,1 @@
+Unofficial test browser for https://fogplay.mts.ru/. Site and favicon belong to their respective owners.

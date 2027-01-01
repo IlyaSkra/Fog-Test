@@ -1,0 +1,10 @@
+build/
+*.ipa
+*.xcuserstate
+xcuserdata/
+node_modules/
+.DS_Store
+*.p12
+*.mobileprovision
+.env
+__pycache__/

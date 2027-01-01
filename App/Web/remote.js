@@ -1,0 +1,870 @@
+// Separate WKContentWorld, main frame. Controls open only on a user gesture.
+(() => {
+  const local = location.protocol === "file:" && location.pathname.endsWith("/test.html");
+  if (!local && (location.protocol !== "https:" ||
+      !/(^|\.)(fogplay|remoteplay)\.mts\.ru$/i.test(location.hostname))) return "outside";
+  if (window.fogTogglePad) return "ready";
+  const comp=location.origin==="https://fogplay.mts.ru" && /^\/comp\/?$/.test(location.pathname);
+  const fullElement=()=>document.fullscreenElement || document.webkitFullscreenElement;
+  const container=()=>{
+    const full=fullElement();
+    return full && !full.matches("video,canvas") ? full : document.body;
+  };
+  const blockBrowserMouse=el=>{
+    // Keep compatibility events from a tap on the pad out of the game's
+    // document-level listeners. Only relay the deliberate game events.
+    for(const name of ["touchstart","touchmove","touchend","pointerdown","pointerup","click","mousedown","mouseup","mousemove","dblclick","wheel"])
+      el.addEventListener(name,e=>e.stopPropagation());
+  };
+  let refreshLauncher=()=>{};
+  let direct=comp,virtual=false;
+  const gpButtons=["A","B","X","Y","LB","RB","LT","RT","View","Menu","L3","R3","↑","↓","←","→","Home"];
+  const gpKeys=gpButtons.map((_,i)=>"Pad"+i);
+  const gpGroup=[["Стики",["LS","RS"]],["Кнопки",gpKeys.slice(0,12)],["Крестовина и центр",gpKeys.slice(12)]];
+  const gpCodes=gpGroup.flatMap(g=>g[1]);
+  // Only short, enumerated actions and geometry are stored. No session data.
+  const letters=Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ",c=>"Key"+c);
+  const digits=Array.from("1234567890",c=>"Digit"+c);
+  const fn=Array.from({length:12},(_,i)=>"F"+(i+1));
+  const names={
+    LS:"Левый",RS:"Правый",...Object.fromEntries(gpKeys.map((k,i)=>[k,gpButtons[i]])),
+    Move:"Ходьба",Look:"Обзор",Steer:"Стрелки",Mouse0:"ЛКМ",Mouse1:"СКМ",Mouse2:"ПКМ",
+    Up:"▲",Down:"▼",Space:"Пробел",ControlLeft:"Ctrl",ShiftLeft:"Shift",AltLeft:"Alt",
+    ArrowLeft:"←",ArrowRight:"→",ArrowDown:"↓",ArrowUp:"↑",Backspace:"⌫",Escape:"Esc"
+  };
+  const label=k=>names[k] || k.replace(/^(Key|Digit)/,"");
+  const groups=[
+    ["Стики и мышь",["Move","Look","Steer","Mouse0","Mouse2","Mouse1","Up","Down"]],
+    ["Действия",["Space","Enter","ShiftLeft","ControlLeft","AltLeft","Tab","Backspace","ArrowLeft","ArrowUp","ArrowDown","ArrowRight"]],
+    ["Буквы",letters],["Цифры",digits],["Функции",fn]
+  ];
+  const valid=new Set(groups.flatMap(g=>g[1]));
+  const stick=k=>["Move","Look","Steer","LS","RS"].includes(k);
+  const presets={
+    pad:["Геймпад",gpCodes.slice(0,-1).join(" ")],
+    classic:["Клавиши","KeyW KeyA KeyS KeyD Mouse0 Mouse2 Space ShiftLeft KeyE KeyR"],
+    twin:["Два стика","Move Look Mouse0 Mouse2 Space KeyE"],
+    fps:["Шутер","Move Mouse0 Mouse2 Space ShiftLeft KeyR ControlLeft KeyF KeyE"],
+    car:["Гонки","Steer Space KeyC KeyR ShiftLeft"],
+    light:["Минимум","Move Mouse0 Space"],
+    pointer:["Мышь","Up Down Mouse0 Mouse2 Enter"]
+  };
+  const fresh=name=>({keys:presets[name][1].split(" "),scale:100,opacity:88,sense:100,dead:17,wide:{},tall:{}});
+  const defaults=()=>({current:"classic",showStats:true,tap:true,profiles:Object.fromEntries(Object.keys(presets).map(n=>[n,fresh(n)]))});
+  const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+  function parse(raw){
+    const prefs=defaults();
+    const obj=JSON.parse(raw||"{}");
+    if(Object.hasOwn(presets,obj?.current) && !["pad","pointer"].includes(obj.current))prefs.current=obj.current;
+    for(const k of ["tap","showStats"])if(typeof obj?.[k]==="boolean")prefs[k]=obj[k];
+    for(const name of Object.keys(presets)){
+      const incoming=obj?.profiles?.[name],p=prefs.profiles[name];
+      if(!incoming)continue;
+      const allowed=name==="pad"?new Set(gpCodes):valid;
+      if(Array.isArray(incoming.keys))p.keys=[...new Set(incoming.keys.filter(k=>allowed.has(k)))].slice(0,20);
+      for(const [key,min,max] of [["scale",70,135],["opacity",25,100],["sense",25,250],["dead",5,40]])
+        if(Number.isFinite(incoming[key]))p[key]=clamp(incoming[key],min,max);
+      for(const ori of ["wide","tall"])for(const k of allowed){
+        const r=incoming[ori]?.[k];
+        if(Array.isArray(r)&&r.length===3&&r.every(Number.isFinite))
+          p[ori][k]=[clamp(r[0],0,1),clamp(r[1],0,1),clamp(r[2],.6,1.8)];
+      }
+    }
+    return prefs;
+  }
+  const store=window.webkit?.messageHandlers?.fogPad;
+  let prefs=defaults(),generation=0,controller=null;
+  function readPrefs(){
+    const token=++generation;
+    const accept=raw=>{
+      if(token!==generation || !raw || controller?.editing())return;
+      try{prefs=parse(raw);controller?.redraw();}catch{}
+    };
+    if(store)store.postMessage("read").then(accept).catch(()=>{});
+    else try{accept(localStorage.getItem("fog.layouts.v1"));}catch{}
+  }
+  function persist(){
+    generation++;
+    const value=JSON.stringify(prefs);
+    const failed=()=>controller?.note("Настройки сохранены только до закрытия страницы");
+    if(store)store.postMessage(value).catch(failed);
+    else try{localStorage.setItem("fog.layouts.v1",value);}catch{failed();}
+  }
+  readPrefs();
+  window.addEventListener("pageshow",e=>{if(e.persisted)readPrefs();});
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)readPrefs();});
+  function toggle() {
+    if (window.fogStopPad) {
+      window.fogStopPad();
+      return "off";
+    }
+    const candidates = [...document.querySelectorAll("video,canvas")].map(el => {
+      const r = el.getBoundingClientRect();
+      const area = Math.max(0, Math.min(innerWidth,r.right)-Math.max(0,r.left)) *
+        Math.max(0, Math.min(innerHeight,r.bottom)-Math.max(0,r.top));
+      return {el,area};
+    }).filter(({el,area}) => local ? el.id === "screen" :
+      area > innerWidth * innerHeight * .17 && getComputedStyle(el).visibility === "visible" &&
+      (el.tagName === "CANVAS" || !!el.srcObject || (el.readyState >= 2 && !Number.isFinite(el.duration))));
+    const target = window.fogSource || candidates.sort((a,b) => b.area-a.area)[0]?.el;
+    if (!target) return "missing";
+    if(store)readPrefs();
+    if (local) document.body.classList.add("pad-open");
+    const host = document.createElement("div");
+    const root = host.attachShadow({mode:"open"});
+    const mount = () => {
+      if(host.parentNode!==container()) container().append(host);
+    };
+    mount();
+    root.innerHTML = `
+    <style>
+    :host{all:initial;display:block;position:fixed;inset:0;z-index:2147483647;
+      font:600 14px/1.2 -apple-system,system-ui,sans-serif;color:#f5f8ff;
+      --mint:#99f2d9;--line:#ffffff22;--dim:#b5c5d9;--top:max(8px,env(safe-area-inset-top));
+      user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;}
+    *,*:before,*:after{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+    [hidden]{display:none!important}
+    #track,#surface,.shade{position:absolute;inset:0;touch-action:none}
+    #surface{pointer-events:none;inset:calc(var(--top) + 52px) max(10px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left))}
+    #cursor{position:absolute;left:0;top:0;width:18px;height:18px;margin:-9px;filter:drop-shadow(0 1px 2px #000);pointer-events:none}
+    #cursor:after,#cursor:before{content:"";position:absolute;background:white;border-radius:4px;left:8px;top:0;width:2px;height:18px}
+    #cursor:after{transform:rotate(90deg)}
+    button,output{color:inherit;appearance:none;border:1px solid #ffffff42;display:flex;align-items:center;justify-content:center;
+      border-radius:14px;background:#0d192dd9;min-width:40px;height:41px;padding:0 12px;font:inherit;
+      touch-action:manipulation;cursor:pointer;white-space:nowrap;line-height:1}
+    button:active,button.active,button[aria-pressed=true],button[aria-expanded=true]{background:var(--mint);color:#082622;border-color:transparent}
+    .bar,.modes,.extra,.edit,#notice{display:flex;gap:5px;align-items:center;justify-content:center}
+    .bar,.extra,.edit,#notice{position:absolute;top:var(--top);left:50%;transform:translateX(-50%);font-size:13px}
+    .bar{max-width:100%}.modes{background:#0b1528e8;padding:3px;gap:1px;border-radius:16px;border:1px solid #ffffff38}
+    .modes button{height:34px;background:transparent;border:0;border-radius:12px}
+    .modes [aria-pressed=true]{background:var(--mint);color:#082622}
+    output{font-size:12px;font-weight:550;color:#cbf9ef;font-variant-numeric:tabular-nums;cursor:default}
+    #setup svg{margin-right:6px}
+    .extra{top:calc(var(--top) + 50px);width:min(94vw,512px);max-height:calc(100% - 78px);
+      flex-wrap:wrap;justify-content:center;overflow-y:auto;touch-action:pan-y;
+      padding:7px;background:#081628f5;border:1px solid var(--line);border-radius:18px}
+    .extra button{flex:1;min-width:47px}
+    .item{pointer-events:auto;position:absolute;touch-action:none;padding:0 2px;min-width:0;background:#0d1a2bc7;
+      border:1px solid #ffffff75;border-radius:31%;font-weight:680;box-shadow:0 2px 6px #0002;opacity:var(--opacity)}
+    .item.wide{border-radius:20px}.item.active{opacity:1}
+    .stick{display:grid;place-items:center;border-radius:50%;background:#10203988;border:1px solid #e3faff60;
+      box-shadow:inset 0 0 0 8px #08112030}
+    .stick:before{content:"";position:absolute;inset:14%;border-radius:50%;border:1px dashed #d1e9fa55}
+    .stick i{display:grid;place-items:center;position:absolute;inset:28%;border-radius:50%;background:#c9dcf9ae;
+      border:1px solid #fff9;color:#122535;font-style:normal;font-size:12px;box-shadow:0 3px 12px #0004}
+    .stick.active{background:#123435ae}.stick.active i{background:var(--mint)}
+    .stick span{position:absolute;bottom:9%;font-size:10px;color:white;text-shadow:0 1px 3px #000}
+    #notice{top:auto;bottom:max(15px,env(safe-area-inset-bottom));background:#071224eb;color:white;max-width:40vw;
+      box-shadow:0 5px 15px #0002;border-radius:13px;padding:9px 13px;text-align:center;pointer-events:none;line-height:1.35}
+    #feedback{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;
+      text-align:center;background:#091628ed;border-radius:17px;border:1px solid #91fce533;padding:12px 8px;
+      width:clamp(168px,25vw,240px);font:500 12px/1.6 -apple-system,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+    #feedback strong{color:var(--mint);font-size:13px;letter-spacing:.25px}
+    #feedback div{display:flex;justify-content:space-evenly;gap:4px;margin:6px 0}
+    #feedback span{width:50%;font-weight:550}
+    #feedback b{color:#c4d6e8;font-size:12px}
+    @media(orientation:portrait){#feedback{top:39%;width:216px}}
+    .shade{background:#0309169c;display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);place-items:center;touch-action:pan-y;padding:var(--top) max(10px,env(safe-area-inset-right)) max(9px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left))}
+    .panel{border:1px solid #ffffff30;color:#f3f8ff;border-radius:23px;background:#101b2c;
+      display:flex;flex-direction:column;width:min(680px,100%);height:min(440px,100%);min-height:0;min-width:0;overflow:hidden;
+      box-shadow:0 12px 40px #0005;font-size:14px}
+    .panel header,.panel nav,.panel footer,.line,.options{display:flex;align-items:center;gap:6px;flex-shrink:0}
+    .panel header,.panel footer{padding:9px 15px;justify-content:space-between}
+    .panel header{font-size:18px;letter-spacing:-.3px}.panel header small{font-weight:500;letter-spacing:0;font-size:13px;color:var(--mint)}
+    .panel header b{flex:1}
+    .panel nav{margin:0 14px;border:1px solid #20344c;border-radius:14px;padding:3px;gap:2px;background:#091320}
+    .panel nav button{border:0;flex:1;padding:0;height:34px;border-radius:11px;background:transparent;color:var(--dim);font-size:13px}
+    .panel nav button[aria-selected=true]{background:#263c52;color:white}
+    .body{flex:1;min-height:0;padding:12px 16px 16px;overflow:auto;touch-action:pan-y;overscroll-behavior:contain}
+    .panel button{height:38px;border-radius:12px;font-size:13px;touch-action:pan-y;background:#213249;border-color:var(--line)}
+    .panel button[aria-pressed=true],button.primary{color:#092820;background:var(--mint)}
+    .panel button.soft{border:0;background:none;color:var(--dim);padding:0 6px}
+    .panel footer{border-top:1px solid var(--line)}.panel footer #place{margin-left:auto}
+    .profiles{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+    .profiles button{padding:8px 11px;flex-direction:column;align-items:flex-start;height:57px;gap:6px}
+    .profiles small{opacity:.79;font-size:11px;font-weight:520}
+    p{margin:9px 0 0;font-size:13px;color:var(--dim);font-weight:440;line-height:1.4}
+    h4{color:var(--dim);margin:14px 0 8px;font-size:12px;font-weight:600}
+    h4:first-child{margin-top:0}
+    .options{flex-wrap:wrap;gap:5px}
+    .options button{padding:0 10px;min-width:43px}
+    .line{justify-content:space-between;min-height:42px}
+    .line+.line{border-top:1px solid #ffffff12}
+    .line input{accent-color:var(--mint);width:45%;height:34px;margin:0 0 0 auto;touch-action:pan-x}
+    .line strong{color:var(--mint);width:48px;text-align:right;font-size:13px}
+    .edit{border-radius:16px;background:#0a1525ed;padding:3px 5px}
+    .edit span{white-space:nowrap;min-width:62px;text-align:center;font-size:12px}
+    .edit button{height:36px;border-radius:12px}
+    :host(.moving) .item{outline:1px dashed #a4ffef;opacity:1}
+    :host(.moving) .item.focus{outline:2px solid var(--mint);background:#187369d9}
+    :host(.moving) #track{background:radial-gradient(#ffffff44 1px,transparent 1px) 0 0/24px 24px,#07132466}
+    @media(max-width:680px){
+      .bar output,.bar #sound,.bar #setup svg{display:none}
+      .bar button,.edit button{padding:0 8px;min-width:37px}.bar,.edit{gap:3px}
+      .profiles{grid-template-columns:repeat(2,1fr)}
+      .panel{height:min(600px,100%)}.panel button{padding:0 9px}
+      .panel nav{margin:0 8px}.panel nav button{padding:0;font-size:12px}
+      .panel footer{padding:8px}.panel header{padding:9px 12px}
+      #notice{max-width:80vw;width:max-content;bottom:46%}
+    }
+    @media(max-height:400px){.profiles button{height:51px}}
+    @media(max-width:370px){.bar button{font-size:12px;padding:0 6px;min-width:33px}.panel header small{display:none}}
+    :host(.virtual) #cursor,:host(.virtual) [data-key=Escape],:host(.virtual) #more{display:none}
+    :host(.virtual) .item:not(.stick){border-radius:15px}
+    :host(.virtual) .face{border-radius:50%!important;font-size:17px!important;color:var(--face);border-color:var(--face)}
+    :host(.virtual) .face.active{color:#0a1a2a;background:var(--face)}
+    :host(.virtual) .stick i{font-weight:780}
+    :host(.virtual) [data-code=Pad6],:host(.virtual) [data-code=Pad7]{background:linear-gradient(to top,#408f82 var(--amount,0%),#102137dc var(--amount,0%))}
+    :host(.virtual) .item.active{color:#082622}
+    :host(.virtual) .item.active:is([data-code=Pad6],[data-code=Pad7]){color:white}
+    @media(max-width:550px){.bar #setup span{display:none}.bar #setup svg{display:block;margin:auto}.modes button{font-size:12px;padding:0 6px}}
+    @media(max-width:355px){.bar{gap:2px}.bar button{padding:0 4px;min-width:30px}}
+    </style>
+    <div id="track"></div><div id="cursor"></div>
+    <div id="feedback" hidden><strong>Gamepad API</strong><div><span></span><span></span></div><b>Нажмите кнопку</b></div>
+    <div id="surface"></div>
+    <div class="bar">
+      <div class="modes"><button id="direct">Мышь</button><button id="game">Игра</button><button id="virtual">Геймпад</button></div>
+      <button data-key="Escape">Esc</button><button id="more" aria-expanded="false">Ещё</button>
+      <button id="setup" aria-label="Настроить"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.5"><path d="M1 4h3m4 0h7M1 12h7m4 0h3"/><circle cx="6" cy="4" r="2"/><circle cx="10" cy="12" r="2"/></svg><span>Настроить</span></button>
+      <button id="sound">Звук</button><output></output><button aria-label="Свернуть пульт" id="exit">✕</button>
+    </div>
+    <div class="extra" hidden></div>
+    <div class="shade" hidden>
+      <section class="panel" role="dialog" aria-label="Настройки пульта">
+        <header><b>Пульт</b><small></small><button class="soft" id="cancel">Отмена</button></header>
+        <nav></nav><div class="body"></div>
+        <footer><button id="reset" class="soft">Сброс схемы</button><button id="place">Расставить</button><button id="save" class="primary">Готово</button></footer>
+      </section>
+    </div>
+    <div class="edit" hidden><button id="back">Назад</button><span>Выберите</span><button id="less">−</button><button id="plus">+</button><button id="done" class="primary">Готово</button></div>
+    <div id="notice" hidden></div>`;
+    const $=sel=>root.querySelector(sel);
+    const surface=$("#surface"),cursor=$("#cursor"),status=$("output"),panel=$(".shade"),body=$(".body");
+    const feedback=$("#feedback"),liveAxes=feedback.querySelectorAll("span"),liveButtons=feedback.querySelector("b");
+    const pointers=new Map(),held=new Set(),owners=new Map();
+    const profileName=()=>virtual?"pad":direct?"pointer":prefs.current;
+    const profile=()=>prefs.profiles[profileName()];
+    const orientation=()=>innerWidth>innerHeight?"wide":"tall";
+    const positions=()=>profile()[orientation()];
+    let x,y,buttons=0,stopped=false,noticeTimer,camTimer,prevTime,selected,drag,drawer,draft;
+    let moving=false,tab=0,rx=0,ry=0,bounds;
+    function note(message){
+      const el=$("#notice");el.textContent=message;el.hidden=false;
+      clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>el.hidden=true,2300);
+    }
+    function rect(){return local?{left:0,top:0,width:innerWidth,height:innerHeight}:(window.fogPreview||target).getBoundingClientRect();}
+    function point(dx=0,dy=0){
+      const r=bounds ||= rect();
+      x=clamp((x??r.left+r.width/2)+dx,r.left,r.left+r.width-1);
+      y=clamp((y??r.top+r.height/2)+dy,r.top,r.top+r.height-1);
+      cursor.style.transform="translate3d("+x+"px,"+y+"px,0)";
+    }
+    const meta=()=>({ctrlKey:held.has("ControlLeft"),altKey:held.has("AltLeft"),shiftKey:held.has("ShiftLeft")});
+    const gp=Array(21).fill(0);
+    let linked=false,padState="off";
+    const sendPad=data=>document.dispatchEvent(new InputEvent("fogpad-input",{data}));
+    function sendValues(){
+      if(linked)sendPad(JSON.stringify(gp));
+      if(local && linked){
+        const pad=Array.from(navigator.getGamepads?.()||[]).find(p=>p?.id.startsWith("Fog Test Touch"));
+        if(!pad)return;
+        liveAxes.forEach((s,i)=>{
+          const coords=pad.axes.slice(i*2,i*2+2).map(v=>Math.round(v*100)).join(" / ");
+          s.textContent=(i?"RS ":"LS ")+coords;
+        });
+        liveButtons.textContent=pad.buttons.flatMap((b,i)=>b.touched?
+          [gpButtons[i]+([6,7].includes(i)?" "+Math.round(b.value*100)+"%":"")]:[]).join(" · ")||"Нажмите кнопку";
+        const key=pad.buttons.findIndex(b=>b.touched);
+        if(key>=0||pad.axes.some(Boolean)){
+          const sample=key>=0?gpButtons[key]+" "+Math.round(pad.buttons[key].value*100)+"%":
+            pad.axes.map(v=>v.toFixed(1)).join(" ");
+          target.dataset.key=sample;
+          document.getElementById("input").textContent=sample;
+        }
+      }
+    }
+    function syncPad(enabled){
+      if(enabled===linked)return;
+      gp.fill(0);linked=enabled;
+      padState=enabled?"pending":"off";
+      sendPad(enabled?"on":"off");
+      if(enabled){
+        sendValues();
+        if(["pending","error"].includes(padState))note("Gamepad API недоступен. Выберите «Игра».");
+      }
+    }
+    const padReply=e=>{if(linked && ["ready","polled","error"].includes(e.data))padState=e.data;};
+    document.addEventListener("fogpad-status",padReply);
+    function trigger(p,e){
+      const amount=clamp(1-Math.max(0,e.clientY-p.y)/95,0,1);
+      gp[4+Number(p.k.slice(3))]=amount;
+      p.el.style.setProperty("--amount",Math.round(amount*100)+"%");
+      sendValues();
+    }
+    function keyboard(code,down){
+      if(down)held.add(code);else held.delete(code);
+      const key=({ShiftLeft:"Shift",ControlLeft:"Control",AltLeft:"Alt",Space:" "})[code] ||
+        (code.startsWith("Key")||code.startsWith("Digit")?code.slice(-1).toLowerCase():code);
+      const n=({ShiftLeft:16,ControlLeft:17,AltLeft:18,Escape:27,Enter:13,Tab:9,Backspace:8,Space:32,
+        ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40})[code] || (fn.includes(code)?111+Number(code.slice(1)):code.charCodeAt(code.length-1));
+      const event=new KeyboardEvent(down?"keydown":"keyup",{code,key,bubbles:true,cancelable:true,
+        view:window,...meta(),keyCode:n,which:n});
+      if(!event.keyCode)Object.defineProperties(event,{keyCode:{value:n},which:{value:n}});
+      target.dispatchEvent(event);
+    }
+    function mouse(type,button=0,dx=0,dy=0){
+      const mask=[1,4,2][button];
+      if(type==="mousedown")buttons|=mask;
+      if(type==="mouseup")buttons&=~mask;
+      const event=new MouseEvent(type,{bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,
+        button,buttons,movementX:dx,movementY:dy,...meta()});
+      if(dx!==event.movementX||dy!==event.movementY)
+        Object.defineProperties(event,{movementX:{value:dx},movementY:{value:dy}});
+      target.dispatchEvent(event);
+    }
+    function aim(px,py){
+      const ox=x,oy=y;
+      point(px-ox,py-oy);
+      mouse("mousemove",0,x-ox,y-oy);
+    }
+    function look(dx,dy){
+      rx+=dx*profile().sense/100;ry+=dy*profile().sense/100;
+      const u=Math.trunc(rx),v=Math.trunc(ry);
+      rx-=u;ry-=v;
+      if(u||v){point(u,v);mouse("mousemove",0,u,v);}
+    }
+    // Web players poll. Keep a quick tap visible for at least one poll.
+    const shortTaps=new Map();
+    function signal(key,down){
+      if(key.startsWith("Pad")){
+        const idx=4+Number(key.slice(3));
+        const pending=shortTaps.get(idx);
+        if(pending){clearTimeout(pending);shortTaps.delete(idx);}
+        gp[idx]=down?1:0;sendValues();
+      }
+      else if(key.startsWith("Mouse"))mouse(down?"mousedown":"mouseup",Number(key.at(-1)));
+      else if(key==="Up"||key==="Down"){
+        if(down)target.dispatchEvent(new WheelEvent("wheel",{view:window,bubbles:true,cancelable:true,
+          clientX:x,clientY:y,deltaY:key==="Up"?-120:120}));
+      }else keyboard(key,down);
+    }
+    // Reference-count actions so that a joystick and a second finger can hold
+    // the same key without one finger releasing it for the other.
+    function setKeys(p,desired){
+      for(const k of p.keys){
+        if(desired.includes(k))continue;
+        const n=owners.get(k)-1;
+        if(n)owners.set(k,n);
+        else{owners.delete(k);signal(k,false);}
+      }
+      for(const k of desired){
+        if(p.keys.includes(k))continue;
+        const n=owners.get(k)||0;
+        owners.set(k,n+1);
+        if(!n)signal(k,true);
+      }
+      p.keys=desired;
+    }
+    function pan(t){
+      camTimer=0;
+      const p=[...pointers.values()].find(p=>p.k==="Look");
+      if(!p||(!p.dx&&!p.dy))return;
+      const dt=clamp(t-prevTime,0,34);
+      if(dt>=12){look(p.dx*dt*.69,p.dy*dt*.69);prevTime=t;}
+      camTimer=requestAnimationFrame(pan);
+    }
+    function moveStick(p,e){
+      const r=p.rect,max=r.width*.34,dx=e.clientX-r.left-r.width/2,dy=e.clientY-r.top-r.height/2;
+      const distance=Math.hypot(dx,dy),ratio=Math.min(1,distance/max),dead=profile().dead/100;
+      const u=dx/(distance||1),v=dy/(distance||1);
+      p.el.querySelector("i").style.transform="translate3d("+u*max*ratio+"px,"+v*max*ratio+"px,0)";
+      if(p.k==="LS"||p.k==="RS"){
+        const i=p.k==="LS"?0:2;
+        const value=Math.min(1,Math.max(0,(ratio-dead)/(1-dead))*(p.k==="RS"?profile().sense/100:1));
+        gp[i]=u*value;gp[i+1]=v*value;sendValues();
+        return;
+      }
+      if(p.k==="Look"){
+        const strength=Math.pow(Math.max(0,(ratio-dead)/(1-dead)),1.6);
+        p.dx=u*strength;p.dy=v*strength;
+        if(!camTimer&&strength){prevTime=performance.now();camTimer=requestAnimationFrame(pan);}
+        return;
+      }
+      const [l,h,a,b]=p.k==="Move"?["KeyA","KeyD","KeyW","KeyS"]:["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"];
+      const keys=[];
+      if(ratio>dead){
+        if(Math.abs(u)>.383)keys.push(u<0?l:h);
+        if(Math.abs(v)>.383)keys.push(v<0?a:b);
+      }
+      setKeys(p,keys);
+    }
+    function release(id,tap=false){
+      const p=pointers.get(id);
+      if(!p)return;
+      pointers.delete(id);
+      const delay=32-(performance.now()-p.start);
+      if(tap && delay>0 && p.k?.startsWith("Pad") && owners.get(p.k)===1){
+        const idx=4+Number(p.k.slice(3));
+        owners.delete(p.k);
+        shortTaps.set(idx,setTimeout(()=>signal(p.k,false),delay));
+      }else setKeys(p,[]);
+      if(stick(p.k))p.el.querySelector("i").style.transform="";
+      if(p.k==="LS"||p.k==="RS"){
+        const i=p.k==="LS"?0:2;
+        gp[i]=gp[i+1]=0;sendValues();
+      }
+      if(p.k==="Pad6"||p.k==="Pad7")p.el.style.removeProperty("--amount");
+      if(p.k==="Look"){cancelAnimationFrame(camTimer);camTimer=0;}
+      if(![...pointers.values()].some(q=>q.el===p.el))p.el.classList.remove("active");
+      if(!p.k && tap && p.distance<=4 && performance.now()-p.start<300 && !buttons && (direct||prefs.tap)){
+        mouse("mousedown");mouse("mouseup");
+      }
+    }
+    function releaseAll(){
+      for(const id of [...pointers.keys()])release(id);
+      if(shortTaps.size){
+        for(const [idx,timer] of shortTaps){clearTimeout(timer);gp[idx]=0;}
+        shortTaps.clear();sendValues();
+      }
+      drag=null;rx=ry=0;
+    }
+    function makeKey(k){
+      const el=document.createElement("button");
+      el.dataset.code=k;el.textContent=label(k);
+      if(stick(k)){
+        el.classList.add("stick");
+        el.innerHTML="<i>"+(k==="LS"||k==="RS"?k:k==="Look"?"✛":k==="Move"?"W":"↑")+"</i><span>"+label(k)+"</span>";
+      }else if(k.startsWith("Pad")){
+        const i=Number(k.slice(3));
+        if(i<4){el.classList.add("face");el.style.setProperty("--face",["#99f5ac","#ff968e","#8aceff","#ffdb76"][i]);}
+      }else if(k.startsWith("Mouse"))el.dataset.mouse=k.at(-1);
+      else if(["Up","Down"].includes(k))el.dataset.scroll=k==="Up"?-120:120;
+      else el.dataset.key=k;
+      el.setAttribute("aria-label",k==="Up"?"Колесо вверх":k==="Down"?"Колесо вниз":label(k));
+      return el;
+    }
+    function drawGamepad(p,pos,w,h,wide){
+      const spacing=Math.min(w/(wide?15.7:8.6),h/(wide?5.7:10.4),65);
+      const base=spacing*clamp(p.scale/100,.7,1.35);
+      const size=Math.max(32,base*.89);
+      // Leave room between adjacent buttons when scaling up the whole pad.
+      const step=Math.min(Math.max(spacing,size+2),w/(wide?12.8:7),h/(wide?4.6:8.6));
+      const left=1.5*step,right=w-left;
+      const bottom=h-1.6*step;
+      const cx=wide?w-1.62*step:w-1.97*step,cy=wide?h-1.65*step:h-5.3*step;
+      const dx=wide?4.7*step:1.97*step,dy=cy;
+      const points={
+        LS:[left,bottom],RS:[wide?w-4.85*step:right,bottom],
+        Pad0:[cx,cy+step],Pad1:[cx+step,cy],Pad2:[cx-step,cy],Pad3:[cx,cy-step],
+        Pad4:[2.4*step,.59*step],Pad5:[w-2.4*step,.59*step],
+        Pad6:[.8*step,.59*step],Pad7:[w-.8*step,.59*step],
+        Pad8:[w/2-step*.9,(wide?.59:2)*step],Pad9:[w/2+step*.9,(wide?.59:2)*step],
+        Pad10:[(wide?4.2:.88)*step,(wide?.59:2)*step],
+        Pad11:[w-(wide?4.2:.88)*step,(wide?.59:2)*step],
+        Pad12:[dx,dy-step],Pad13:[dx,dy+step],Pad14:[dx-step,dy],Pad15:[dx+step,dy],
+        Pad16:[w/2,wide?h-step*.65:3.26*step]
+      };
+      surface.style.setProperty("--opacity",p.opacity/100);
+      for(const k of p.keys){
+        const el=makeKey(k),i=gpKeys.indexOf(k),scale=pos[k]?.[2]||1;
+        const len=stick(k)?base*2.68:size;
+        const ew=clamp(len*(i>=4&&i<=9?1.54:1)*scale,30,w),eh=clamp(len*scale,30,h);
+        const [px,py]=points[k];
+        const left=pos[k]?pos[k][0]*(w-ew):clamp(px-ew/2,0,w-ew);
+        const top=pos[k]?pos[k][1]*(h-eh):clamp(py-eh/2,0,h-eh);
+        el.classList.add("item");el.classList.toggle("focus",moving&&selected===k);
+        Object.assign(el.style,{left:left+"px",top:top+"px",width:ew+"px",height:eh+"px",fontSize:clamp(eh*.32,11,15)+"px"});
+        surface.append(el);
+      }
+    }
+    function drawKeys(){
+      surface.replaceChildren();
+      const p=profile(),pos=positions(),wide=orientation()==="wide";
+      const w=surface.clientWidth,h=surface.clientHeight;
+      if(!w||!h)return;
+      if(virtual){drawGamepad(p,pos,w,h,wide);return;}
+      const unit=clamp(Math.min(wide?h/5.6:w/7.9,wide?w/12:h/9)*p.scale/100,36,wide?72:54);
+      const step=unit+5,used=[];
+      const defaults={
+        KeyA:[0,0],KeyS:[1,0],KeyD:[2,0],KeyW:[1,1],
+        Mouse0:[-2,1],Mouse2:[-1,1],Space:[-1,0],Enter:[-1,0],Up:[0,1],Down:[0,0],
+        ShiftLeft:[0,2],KeyE:[-1,2],KeyR:[-2,2],ControlLeft:[1,2],KeyF:[-3,1],
+        Move:[0,0],Steer:[0,0],Look:[-1,0]
+      };
+      if(p.keys.includes("Look")){
+        Object.assign(defaults,{Mouse0:[-4,0],Mouse2:[-4,1],Space:[-1,3],KeyE:[-3,3]});
+        if(!wide)Object.assign(defaults,{Mouse0:[-1,3],Mouse2:[-2,3],Space:[-1,4],KeyE:[0,3]});
+      }
+      if(p.keys.includes("Move"))Object.assign(defaults,{ShiftLeft:[0,3],ControlLeft:[1,3]});
+      surface.style.setProperty("--opacity",p.opacity/100);
+      const keys=[...p.keys].sort((a,b)=>(!!pos[b]-!!pos[a]) || (stick(b)-stick(a)));
+      for(const k of keys){
+        const el=makeKey(k);
+        el.classList.add("item");
+        el.classList.toggle("focus",selected===k&&moving);
+        const size=pos[k]?.[2]||1;
+        const long=k==="Space"||k==="Enter";
+        if(long)el.classList.add("wide");
+        const len=stick(k)?Math.min(w*.44,h*.57,unit*2.7):unit;
+        const ew=Math.min(w,Math.max(32,(long?step+unit:len)*size));
+        const eh=Math.min(h,Math.max(32,len*size));
+        const initial=defaults[k]||[-1,0];
+        let left=initial[0]<0?w-ew-(-initial[0]-1)*step:initial[0]*step;
+        let top=h-eh-initial[1]*step;
+        if(pos[k]){
+          left=pos[k][0]*(w-ew);top=pos[k][1]*(h-eh);
+        }
+        const fits=(x,y)=>x>=-.1&&y>=-.1&&x+ew<=w+.1&&y+eh<=h+.1&&
+          !used.some(r=>x+ew+3>r.x&&x<r.x+r.w+3&&y+eh+3>r.y&&y<r.y+r.h+3);
+        if(!pos[k]&&!fits(left,top)){
+          let best=Infinity;
+          for(let row=0;row*step+eh<=h+.1;row++){
+            for(let col=0;col*step+ew<=w+.1;col++){
+              const tx=initial[0]<0?w-ew-col*step:col*step,ty=h-eh-row*step;
+              const cost=col*1.35+row;
+              if(cost<best&&fits(tx,ty)){left=tx;top=ty;best=cost;}
+            }
+          }
+        }
+        left=clamp(left,0,w-ew);top=clamp(top,0,h-eh);
+        used.push({x:left,y:top,w:ew,h:eh});
+        Object.assign(el.style,{left:left+"px",top:top+"px",width:ew+"px",height:eh+"px",fontSize:clamp(len*size*.29,11,17)+"px"});
+        surface.append(el);
+      }
+    }
+    function closeExtra(){
+      $(".extra").hidden=true;$(".extra").replaceChildren();
+      $("#more").setAttribute("aria-expanded","false");
+    }
+    function redraw(){
+      releaseAll();closeExtra();
+      host.classList.toggle("virtual",virtual);
+      if(!draft)syncPad(virtual);
+      $("#virtual").textContent=virtual&&linked&&padState==="polled"&&!local?"Геймпад ✓":"Геймпад";
+      if(local&&virtual)status.textContent="Тест";
+      $("#virtual").setAttribute("aria-pressed",String(virtual));
+      $("#direct").setAttribute("aria-pressed",String(direct));
+      $("#game").setAttribute("aria-pressed",String(!direct&&!virtual));
+      feedback.hidden=!local||!linked||moving||!panel.hidden||padState!=="polled";
+      if(local)document.body.classList.toggle("pad-feedback",!feedback.hidden);
+      $("#cursor").hidden=moving||!panel.hidden;
+      $(".bar").hidden=moving||!panel.hidden;
+      $(".edit").hidden=!moving;
+      status.hidden=!prefs.showStats&&!local;
+      host.classList.toggle("moving",moving);
+      drawKeys();
+    }
+    function mode(useDirect,usePad=false){
+      virtual=usePad;
+      direct=useDirect;
+      redraw();
+      if(virtual){
+        if(padState!=="pending"&&padState!=="error")note("Геймпад · два аналоговых стика");
+        return;
+      }
+      note(direct?"Коснитесь нужного места для клика":presets[profileName()][0]+" · ведите пальцем для обзора");
+    }
+    $("#virtual").onclick=()=>mode(false,true);
+    $("#direct").onclick=()=>mode(true);
+    $("#game").onclick=()=>mode(false);
+    $("#more").onclick=()=>{
+      releaseAll();
+      if(!$(".extra").hidden){closeExtra();return;}
+      const extra=$(".extra");
+      for(const k of [...digits,"Tab","ShiftLeft","ControlLeft","KeyQ","KeyF","KeyE","KeyR","KeyI","KeyT","Backspace","Enter"]){
+        if(profile().keys.includes(k))continue;
+        extra.append(makeKey(k));
+      }
+      extra.hidden=false;$("#more").setAttribute("aria-expanded","true");
+    };
+    function consume(e){e.stopPropagation();e.preventDefault();}
+    root.addEventListener("pointerdown",e=>{
+      const el=e.target.closest("[data-code],[data-key],#track");
+      if(!el||!panel.hidden)return;
+      const k=el.dataset.code||el.dataset.key;
+      consume(e);
+      if(moving){
+        if(!k||drag)return;
+        selected=k;
+        surface.querySelector(".focus")?.classList.remove("focus");el.classList.add("focus");
+        $(".edit span").textContent=label(k);
+        drag={id:e.pointerId,el,x:e.clientX-el.offsetLeft,y:e.clientY-el.offsetTop};
+      }else{
+        if(!k&&virtual)return;
+        if(!k&&!$(".extra").hidden){closeExtra();return;}
+        if(!k||stick(k)||virtual){
+          if([...pointers.values()].some(q=>q.el===el))return;
+        }
+        const p={el,k,x:e.clientX,y:e.clientY,distance:0,keys:[],start:performance.now()};
+        pointers.set(e.pointerId,p);
+        el.classList.add("active");
+        if(stick(k)){p.rect=el.getBoundingClientRect();moveStick(p,e);}
+        else if(k){setKeys(p,[k]);if(k==="Pad6"||k==="Pad7")trigger(p,e);}
+        else if(direct)aim(p.x,p.y);
+      }
+      try{el.setPointerCapture(e.pointerId);}catch{}
+    });
+    root.addEventListener("pointermove",e=>{
+      if(drag?.id===e.pointerId){
+        consume(e);
+        const el=drag.el;
+        const w=Math.max(1,surface.clientWidth-el.offsetWidth),h=Math.max(1,surface.clientHeight-el.offsetHeight);
+        const nx=clamp(e.clientX-drag.x,0,w),ny=clamp(e.clientY-drag.y,0,h);
+        el.style.left=nx+"px";el.style.top=ny+"px";
+        positions()[selected]=[nx/w,ny/h,positions()[selected]?.[2]||1];
+        return;
+      }
+      const p=pointers.get(e.pointerId);
+      if(!p)return;
+      consume(e);
+      if(stick(p.k)){moveStick(p,e);return;}
+      if(p.k==="Pad6"||p.k==="Pad7"){trigger(p,e);return;}
+      if(p.k)return;
+      const dx=e.clientX-p.x,dy=e.clientY-p.y;
+      p.x=e.clientX;p.y=e.clientY;p.distance+=Math.hypot(dx,dy);
+      if(direct)aim(p.x,p.y);else look(dx,dy);
+    });
+    for(const name of ["pointerup","pointercancel","lostpointercapture"]){
+      root.addEventListener(name,e=>{
+        if(e.pointerId===drag?.id){drag=null;return;}
+        if(!pointers.has(e.pointerId))return;
+        consume(e);release(e.pointerId,name==="pointerup");
+      });
+    }
+    // Settings are edited in a draft. No game inputs are sent during editing.
+    function setTitle(){
+      const p=profile();
+      $(".panel header small").textContent=presets[profileName()][0]+" · "+p.keys.length+" кноп.";
+    }
+    function button(parent,text,handler){
+      const b=document.createElement("button");b.type="button";b.textContent=text;b.onclick=handler;
+      parent.append(b);return b;
+    }
+    function paragraph(text){
+      const p=document.createElement("p");p.textContent=text;body.append(p);return p;
+    }
+    function slider(text,key,min,max,step){
+      const line=document.createElement("label");line.className="line";line.textContent=text;
+      const input=document.createElement("input"),value=document.createElement("strong");
+      input.type="range";input.min=min;input.max=max;input.step=step;input.value=profile()[key];
+      input.dataset.option=key;value.textContent=input.value+"%";
+      input.oninput=()=>{profile()[key]=+input.value;value.textContent=input.value+"%";drawKeys();};
+      line.append(input,value);body.append(line);
+    }
+    function switcher(name,key){
+      const b=button(body,"",()=>{prefs[key]=!prefs[key];reflect();});
+      const reflect=()=>{b.textContent=name+(prefs[key]?" · Вкл":" · Выкл");b.setAttribute("aria-pressed",prefs[key]);};
+      reflect();
+    }
+    function siteStats(){
+      if(!comp)return "";
+      const ping=document.getElementById("stats-row-ping")?.textContent?.match(/ping\s*:\s*(\d{1,5})\s*ms/i)?.[1];
+      const fps=document.getElementById("stats-row-fps")?.textContent?.match(/fps\s*:\s*(\d{1,3})/i)?.[1];
+      return [ping?ping+" мс":"",fps?fps+" FPS":""].filter(Boolean).join(" · ");
+    }
+    function selectTab(index){
+      tab=index;
+      body.replaceChildren();body.scrollTop=0;setTitle();
+      $(".panel nav").querySelectorAll("button").forEach((b,i)=>b.setAttribute("aria-selected",i===tab));
+      if(tab===0){
+        const desc={classic:"WASD и мышь",twin:"WASD и обзор",pad:"Аналоговые оси",fps:"Стик и огонь",car:"Стрелки и тормоз",light:"Три действия",pointer:"Касание и клик"};
+        const grid=document.createElement("div");grid.className="profiles";body.append(grid);
+        for(const n of ["pad","classic","twin","fps","car","light","pointer"]){
+          const b=button(grid,presets[n][0],()=>{
+            direct=n==="pointer";virtual=n==="pad";
+            if(!direct&&!virtual)prefs.current=n;
+            selectTab(0);drawKeys();
+          });
+          b.dataset.profile=n;
+          b.setAttribute("aria-pressed",n===profileName());
+          const sub=document.createElement("small");sub.textContent=desc[n];b.append(sub);
+        }
+        paragraph(virtual?"Gamepad API · левый и правый стики, ABXY и крестовина. Нажмите LT или RT и потяните вниз, чтобы ослабить нажатие.":
+          "Для игр с поддержкой контроллера выберите «Геймпад». Остальные схемы используют клавиатуру и мышь.");
+      }else if(tab===1){
+        const p=profile();
+        for(const [title,keys] of (virtual?gpGroup:groups)){
+          const h=document.createElement("h4");h.textContent=title;body.append(h);
+          const box=document.createElement("div");box.className="options";body.append(box);
+          for(const k of keys){
+            const b=button(box,label(k),()=>{
+              if(p.keys.includes(k))p.keys=p.keys.filter(v=>v!==k);
+              else if(p.keys.length<20)p.keys.push(k);
+              else{$(".panel header small").textContent="Максимум 20 кнопок";return;}
+              b.setAttribute("aria-pressed",p.keys.includes(k));setTitle();drawKeys();
+            });
+            b.dataset.option=k;b.setAttribute("aria-pressed",p.keys.includes(k));
+          }
+        }
+        paragraph("Подсвеченные кнопки видны во время игры. Нажмите «Расставить», чтобы переместить их.");
+      }else if(tab===2){
+        slider("Размер","scale",70,135,5);
+        slider("Видимость","opacity",25,100,1);
+        if(!direct)slider("Обзор","sense",25,250,5);
+        slider("Мёртвая зона","dead",5,40,1);
+        if(!direct&&!virtual)switcher("Касание для ЛКМ","tap");
+        paragraph("В «Расставить» выберите отдельную кнопку и меняйте её размер с помощью − и +. Положение для каждой ориентации своё.");
+      }else{
+        const s=siteStats();
+        const header=document.createElement("h4");header.textContent=s||"Статистика МТС появится при трансляции";body.append(header);
+        switcher("Пинг и FPS","showStats");
+        paragraph("«Скорость» снижает качество, «Качество» повышает. Оба режима отключают автовыбор. Настройки МТС применяются сразу.");
+        const actions=document.createElement("div");actions.className="options";actions.style.marginTop="12px";body.append(actions);
+        const info=paragraph(local?"Настройки МТС доступны в активной трансляции.":"60 FPS требует более стабильного соединения. Пинг зависит от сети и выбранного ПК.");
+        if(!comp)return;
+        for(const [id,title] of [["speed","Скорость"],["quality","Качество"]]){
+          const el=document.querySelector("#exampleModal #"+id+"-button.settings_buttons");
+          if(!el)continue;
+          const btn=button(actions,title,()=>{
+            if(!el.isConnected||getComputedStyle(el).pointerEvents==="none"||el.getAttribute("aria-disabled")==="true"){
+              info.textContent="Настройка временно недоступна на сайте.";return;
+            }
+            el.click();
+            actions.querySelectorAll("button[data-video]").forEach(v=>v.setAttribute("aria-pressed",
+              document.getElementById(v.dataset.video+"-button")?.classList.contains("settings_buttons_active")===true));
+            info.textContent=el.classList.contains("settings_buttons_active")?"МТС · "+title:"Проверьте настройку в меню МТС.";
+          });
+          btn.dataset.video=id;btn.setAttribute("aria-pressed",el.classList.contains("settings_buttons_active"));
+        }
+        // Only offer the exact FPS choices exposed for this PC by the player.
+        const row=document.querySelector("#exampleModal #settings-row-fps");
+        const picker=row?.querySelector(".btn-fps");
+        const current=row?.querySelector("#dropdown_text_fps")?.textContent.trim();
+        if(picker && !picker.disabled && /^(30|60)$/.test(current)){
+          for(const el of row.querySelectorAll("#dropdown-menu-fps .dropdown-item")){
+            const fps=el.textContent.trim();
+            if(!/^(30|60)$/.test(fps)||fps===current)continue;
+            const b=button(actions,fps+" FPS",()=>{
+              if(!el.isConnected||picker.disabled||picker.getAttribute("aria-disabled")==="true"||
+                  el.textContent.trim()!==fps||el.hasAttribute("href")){
+                info.textContent="Настройка изменилась. Откройте «Видео» снова.";return;
+              }
+              el.click();b.disabled=true;
+              info.textContent="Запрошено "+fps+" FPS. Проверьте частоту кадров в пульте.";
+            });
+            b.dataset.fps=fps;
+          }
+        }
+      }
+    }
+    ["Схема","Кнопки","Отклик","Видео"].forEach((t,i)=>button($(".panel nav"),t,()=>selectTab(i)));
+    function settings(){
+      if(!draft)draft={prefs:JSON.stringify(prefs),direct,virtual};
+      $("#notice").hidden=true;
+      moving=false;panel.hidden=false;selected=null;redraw();selectTab(tab);
+    }
+    function endEdit(save){
+      if(!draft)return;
+      if(save)persist();
+      else{prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;}
+      draft=null;selected=null;moving=false;panel.hidden=true;redraw();
+      if(save && (!virtual || !["pending","error"].includes(padState)))note(presets[profileName()][0]+" · сохранено");
+    }
+    $("#setup").onclick=settings;
+    $("#back").onclick=settings;
+    $("#save").onclick=$("#done").onclick=()=>endEdit(true);
+    $("#cancel").onclick=()=>endEdit(false);
+    $("#place").onclick=()=>{
+      moving=true;panel.hidden=true;
+      $(".edit span").textContent="Выберите";
+      redraw();note("Перетащите кнопку. Размер меняется − и +");
+    };
+    $("#reset").onclick=()=>{
+      prefs.profiles[profileName()]=fresh(profileName());
+      drawKeys();selectTab(tab);
+    };
+    function resizeSelected(delta){
+      if(!selected)return note("Сначала коснитесь кнопки");
+      const b=surface.querySelector(".focus");if(!b)return;
+      const w=surface.clientWidth,h=surface.clientHeight;
+      const a=positions()[selected]?.[2]||1;
+      const nx=(b.offsetLeft+b.offsetWidth/2),ny=(b.offsetTop+b.offsetHeight/2);
+      positions()[selected]=[.5,.5,clamp(a+delta,.6,1.8)];
+      drawKeys();
+      const f=surface.querySelector(".focus");
+      positions()[selected][0]=clamp((nx-f.offsetWidth/2)/Math.max(1,w-f.offsetWidth),0,1);
+      positions()[selected][1]=clamp((ny-f.offsetHeight/2)/Math.max(1,h-f.offsetHeight),0,1);
+      drawKeys();
+    }
+    $("#plus").onclick=()=>resizeSelected(.1);$("#less").onclick=()=>resizeSelected(-.1);
+    host.oncontextmenu=consume;
+    blockBrowserMouse(host);
+    $("#sound").onclick=async()=>{
+      const media=[target,...document.querySelectorAll("audio")].filter(el=>el instanceof HTMLMediaElement && (el===target || el.srcObject));
+      if(!media.length){note("Нет аудио");return;}
+      try {await Promise.all(media.map(el=>{el.muted=false;return el.play();}));note("Звук включён");}
+      catch {note("Нет доступа");}
+    };
+    function stats(){
+      if(!target.isConnected){stop();return;}
+      const text=local?(virtual?"Тест":(target.dataset.key || "Тест")):(siteStats()||
+        (target.tagName==="VIDEO"?(target.paused?"Пауза":target.videoWidth+"×"+target.videoHeight):"Canvas"));
+      if(status.textContent!==text)status.textContent=text;
+      if(virtual && linked && !local){
+        const title=padState==="polled"?"Геймпад ✓":"Геймпад";
+        if($("#virtual").textContent!==title)$("#virtual").textContent=title;
+      }
+    }
+    const timer=setInterval(stats,1000);
+    function center(){bounds=null;x=y=undefined;point();redraw();}
+    function stop(){
+      if(stopped)return;
+      stopped=true;
+      releaseAll();syncPad(false);clearInterval(timer);clearTimeout(noticeTimer);
+      if(draft){prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;}
+      controller=null;
+      window.removeEventListener("blur",releaseAll);
+      window.removeEventListener("resize",center);
+      window.removeEventListener("pagehide",stop);
+      document.removeEventListener("visibilitychange",releaseAll);
+      document.removeEventListener("fullscreenchange",mount);
+      document.removeEventListener("webkitfullscreenchange",mount);
+      document.removeEventListener("fogpad-status",padReply);
+      if(local)document.body.classList.remove("pad-open","pad-feedback");
+      host.remove();
+      delete window.fogStopPad;
+      refreshLauncher();
+    }
+    $("#exit").onclick=stop;
+    window.addEventListener("blur",releaseAll);
+    window.addEventListener("resize",center);
+    window.addEventListener("pagehide",stop);
+    document.addEventListener("visibilitychange",releaseAll);
+    document.addEventListener("fullscreenchange",mount);
+    document.addEventListener("webkitfullscreenchange",mount);
+    window.fogStopPad=stop;
+    controller={editing:()=>!!draft,redraw,note};
+    point();mode(direct,virtual);
+    refreshLauncher();stats();
+    return "on";
+  }
+  window.fogTogglePad=toggle;
+  if(comp){
+    const button=document.createElement("button");
+    button.type="button";
+    button.textContent="Пульт";
+    button.setAttribute("aria-label","Пульт");
+    button.style.cssText="all:initial;position:fixed;z-index:2147483646;top:44%;right:max(10px,env(safe-area-inset-right));height:44px;min-width:64px;padding:0 8px;border:1px solid #b1ffed88;border-radius:22px;background:#0b2533d9;color:#b1ffed;box-shadow:0 3px 16px #0004;text-align:center;font:650 15px -apple-system,system-ui;touch-action:manipulation;user-select:none;-webkit-user-select:none;cursor:pointer";
+    blockBrowserMouse(button);
+    button.onclick=()=>toggle();
+    refreshLauncher=()=>{
+      const v=document.querySelector("video#stream");
+      const mirror=document.querySelector("#canvas-mirror:not([hidden])");
+      const surface=window.fogPreview || mirror || v;
+      const r=surface?.getBoundingClientRect();
+      const available=!!(v && (v.srcObject || v.readyState>=2) && r && r.width>80 && r.height>60 && !surface.hidden);
+      const dialog=document.querySelector("dialog[open],.modal.show");
+      if((!available || dialog) && window.fogStopPad){window.fogStopPad();return;}
+      if(!available || dialog || window.fogStopPad){button.remove();return;}
+      if(button.parentNode!==container())container().append(button);
+    };
+    for(const name of ["fullscreenchange","webkitfullscreenchange","playing","loadedmetadata","emptied","visibilitychange"])
+      document.addEventListener(name,refreshLauncher,true);
+    let watch=setInterval(refreshLauncher,500);
+    window.addEventListener("pagehide",()=>{clearInterval(watch);button.remove();});
+    window.addEventListener("pageshow",e=>{if(e.persisted){watch=setInterval(refreshLauncher,500);refreshLauncher();}});
+    refreshLauncher();
+  }
+  return "ready";
+})();

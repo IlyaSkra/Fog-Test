@@ -1,0 +1,60 @@
+:root{color-scheme:dark;font:16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;background:#090e18;color:#f6fafc}
+*{box-sizing:border-box}
+body,h1,p,dl,dd,h2{margin:0}
+body{background:radial-gradient(ellipse at 75% 0%,#132e42,transparent 58%);min-height:100vh}
+main{width:min(100%,520px);margin:auto;padding:21px max(18px,env(safe-area-inset-right)) max(22px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left))}
+header,.row,dl>div,.brand{display:flex;align-items:center}
+header{gap:9px;color:#8ce5de;font-size:12px;font-weight:760;letter-spacing:1.6px}
+header span{margin-left:auto;letter-spacing:0;border:1px solid #6be6d942;border-radius:30px;background:#1a3e48;padding:5px 10px;font-weight:500}
+.brand{height:20px;gap:3px;transform:skew(-15deg)}
+i{display:block;width:4px;height:60%;border-radius:8px;background:currentColor}i:nth-child(2){height:100%}i:nth-child(3){height:77%}
+h1{font-size:clamp(25px,7vw,32px);line-height:1.15;letter-spacing:-.7px;margin:17px 0 7px}
+p{font-size:14px;line-height:1.45;color:#afbdd2}
+.window{aspect-ratio:16/9;position:relative;overflow:hidden;border-radius:18px;border:1px solid #35485d;margin:16px 0 13px;background:radial-gradient(ellipse at center,#1d4764,#101e32)}
+video,.idle{width:100%;height:100%;position:absolute;inset:0}
+.idle{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:15px;color:#a6c9e6;font-variant-numeric:tabular-nums;font-size:13px;
+background:linear-gradient(#98e4ff0b 1px,transparent 1px),linear-gradient(90deg,#98e4ff0b 1px,transparent 1px);background-size:27px 27px}
+.playing .idle{display:none}
+.idle b{border-radius:50%;width:52px;height:52px;display:grid;place-items:center;background:#67e7d51a;border:1px solid #83ffef66;color:#85e7dd;font-size:20px;padding-left:4px}
+.row{gap:10px}
+button{color:white;background:#202e42;appearance:none;border:0;border-radius:15px;font:inherit;font-weight:640;min-height:48px;flex:1;cursor:pointer}
+#run{flex:1.6;background:#8ae9d8;color:#072d30}
+button:active{opacity:.7}
+.report{padding:16px 17px 5px;background:#131e30;border:1px solid #253549;border-radius:20px;margin-top:18px}
+h2{display:flex;align-items:center;font-size:17px;gap:9px;min-height:26px;margin-bottom:8px}
+h2:before{content:"";flex:none;width:9px;height:9px;background:#94aaca;border-radius:50%}
+h2[data-status=good]:before{background:#75e8cc}
+h2[data-status=warn]:before{background:#ffc271}
+dl>div{justify-content:space-between;gap:6px;border-top:1px solid #ffffff0f;min-height:37px;font-size:14px;color:#aabcd0}
+dd{color:#eef6ff;font-size:14px;font-weight:540;text-align:right;font-variant-numeric:tabular-nums}
+#info{margin:12px 4px 0;font-size:13px}
+@media(min-width:660px) and (orientation:landscape){
+main{display:grid;grid-template-columns:1.05fr 1fr;width:min(100%,1020px);gap:22px;padding-top:12px}
+h1{display:none}header{margin-bottom:6px}header+p{display:none}
+.window{margin:10px 0}button{min-height:44px}.report{margin-top:0}
+}
+
+#screen,#clip{opacity:0}.checking #clip,.playing #screen{opacity:1}.checking .idle{display:none}.playing #clip{opacity:0}
+body.pad-open{background:#09101c;overflow:hidden}
+.pad-open main{visibility:hidden}
+.pad-open .window{visibility:visible;position:fixed;inset:0;width:min(100vw,177.7778vh);height:min(56.25vw,100vh);margin:auto;border:none;border-radius:0}
+.pad-open .idle span{font-size:0}
+.pad-open .idle span:after{font-size:16px;content:"Нажмите кнопку пульта"}
+
+#more{margin:12px 4px;font-size:14px;color:#8ce5de}
+#diagnostic{margin-top:7px;white-space:pre-line;font-variant-numeric:tabular-nums}
+@media (orientation:portrait){
+  main{padding-top:12px;padding-bottom:max(12px,env(safe-area-inset-bottom))}
+  h1{font-size:25px;margin:12px 0 5px}
+  .window{margin:12px auto;max-width: min(100%,45vh)}
+  .report{margin-top:12px;padding:11px 15px 3px}
+  dl>div{min-height:32px}
+  #info{margin-top:9px}
+}
+@media (orientation:landscape) and (max-height:430px){
+  dl>div{min-height:28px}.report{padding:10px 12px 4px}
+  h1+p{display:none}.window{max-width:40vw;margin:7px auto}h2{font-size:16px;margin-bottom:5px}
+  #info{margin-top:6px}
+}
+
+.pad-feedback .idle>*{visibility:hidden}

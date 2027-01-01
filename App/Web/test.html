@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Тест без аренды</title>
+<link rel="stylesheet" href="test.css">
+<script defer src="gamepad.js"></script><script defer src="remote.js"></script><script defer src="test.js"></script>
+</head>
+<body>
+<main>
+<section>
+<header><div class="brand"><i></i><i></i><i></i></div> FOG TEST <span>Локально · 0.3.0</span></header>
+<h1>Проверка видео</h1>
+<p>За 12 секунд проверим H.264, видеопоток WebRTC и передачу команд без аренды ПК.</p>
+<div class="window">
+<video id="clip" src="signal.mp4" preload="none" muted playsinline loop></video>
+<video id="screen" playsinline muted autoplay></video>
+<div class="idle"><b>▶︎</b><span>640 × 360 · 30 кадр/с</span></div>
+</div>
+<canvas height="360" width="640" hidden></canvas>
+<div class="row"><button id="run">Начать тест</button><button id="pad">Пульт</button></div>
+</section>
+<section>
+<div class="report">
+<h2 id="state" aria-live="polite">Готов к проверке</h2>
+<dl>
+<div><dt>Ролик H.264</dt><dd id="h264">—</dd></div>
+<div><dt>Связь WebRTC</dt><dd id="connection">—</dd></div>
+<div><dt>Канал команд</dt><dd id="data">—</dd></div>
+<div><dt>Показано кадров</dt><dd id="frames">—</dd></div>
+<div><dt>Кодек потока</dt><dd id="codec">—</dd></div>
+<div><dt>Управление</dt><dd id="input">Нажмите «Пульт»</dd></div>
+</dl>
+</div>
+<p id="info">В пульте нажмите W или ЛКМ. Закройте пульт кнопкой ✕. Тест проверяет WebKit, связь с серверами МТС проверяется отдельно.</p>
+<details id="more" hidden><summary>Этапы WebRTC</summary><p id="diagnostic"></p></details>
+</section>
+</main>
+</body></html>

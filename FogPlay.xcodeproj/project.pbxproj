@@ -1,0 +1,135 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  classes = {};
+  objectVersion = 56;
+  objects = {
+    A00000000000000000000001 = {
+      isa = PBXProject;
+      attributes = { LastUpgradeCheck = 1600; };
+      buildConfigurationList = A00000000000000000000010;
+      compatibilityVersion = "Xcode 14.0";
+      developmentRegion = ru;
+      hasScannedForEncodings = 0;
+      knownRegions = (ru, en, Base);
+      mainGroup = A00000000000000000000002;
+      productRefGroup = A00000000000000000000004;
+      projectDirPath = "";
+      projectRoot = "";
+      targets = (A00000000000000000000005,);
+    };
+    A00000000000000000000002 = {
+      isa = PBXGroup;
+      children = (A00000000000000000000003, A00000000000000000000004,);
+      sourceTree = "<group>";
+    };
+    A00000000000000000000003 = {
+      isa = PBXGroup;
+      children = (B00000000000000000000001, B00000000000000000000002, B00000000000000000000003, B00000000000000000000004, B00000000000000000000005,);
+      path = App;
+      sourceTree = "<group>";
+    };
+    A00000000000000000000004 = {
+      isa = PBXGroup;
+      children = (B00000000000000000000006,);
+      name = Products;
+      sourceTree = "<group>";
+    };
+    A00000000000000000000005 = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = A00000000000000000000011;
+      buildPhases = (A00000000000000000000006, A00000000000000000000007, A00000000000000000000008,);
+      buildRules = ();
+      dependencies = ();
+      name = FogPlay;
+      productName = FogPlay;
+      productReference = B00000000000000000000006;
+      productType = "com.apple.product-type.application";
+    };
+    A00000000000000000000006 = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (C00000000000000000000001,);
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A00000000000000000000007 = {
+      isa = PBXFrameworksBuildPhase;
+      buildActionMask = 2147483647;
+      files = (C00000000000000000000007,C00000000000000000000008,C00000000000000000000009,);
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A00000000000000000000008 = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (C00000000000000000000003,C00000000000000000000004,C00000000000000000000005,);
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A00000000000000000000010 = {isa = XCConfigurationList; buildConfigurations = (D00000000000000000000001, D00000000000000000000002,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+    A00000000000000000000011 = {isa = XCConfigurationList; buildConfigurations = (D00000000000000000000003, D00000000000000000000004,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+    B00000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>";};
+    B00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>";};
+    B00000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = folder; path = Web; sourceTree = "<group>";};
+    B00000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon60x60@2x.png"; sourceTree = "<group>";};
+    B00000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon60x60@3x.png"; sourceTree = "<group>";};
+    B00000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = FogPlay.app; sourceTree = BUILT_PRODUCTS_DIR;};
+    B00000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT;};
+    B00000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT;};
+    B00000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT;};
+    C00000000000000000000001 = {isa = PBXBuildFile; fileRef = B00000000000000000000001;};
+    C00000000000000000000003 = {isa = PBXBuildFile; fileRef = B00000000000000000000003;};
+    C00000000000000000000004 = {isa = PBXBuildFile; fileRef = B00000000000000000000004;};
+    C00000000000000000000005 = {isa = PBXBuildFile; fileRef = B00000000000000000000005;};
+    C00000000000000000000007 = {isa = PBXBuildFile; fileRef = B00000000000000000000007;};
+    C00000000000000000000008 = {isa = PBXBuildFile; fileRef = B00000000000000000000008;};
+    C00000000000000000000009 = {isa = PBXBuildFile; fileRef = B00000000000000000000009;};
+    D00000000000000000000001 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CLANG_ENABLE_MODULES = YES;
+        CLANG_ENABLE_OBJC_ARC = YES;
+        DEBUG_INFORMATION_FORMAT = dwarf;
+        GCC_OPTIMIZATION_LEVEL = 0;
+        IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+        SDKROOT = iphoneos;
+      };
+      name = Debug;
+    };
+    D00000000000000000000002 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CLANG_ENABLE_MODULES = YES;
+        CLANG_ENABLE_OBJC_ARC = YES;
+        DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+        GCC_OPTIMIZATION_LEVEL = s;
+        IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+        SDKROOT = iphoneos;
+      };
+      name = Release;
+    };
+    D00000000000000000000003 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CODE_SIGN_STYLE = Automatic;
+        INFOPLIST_FILE = App/Info.plist;
+        PRODUCT_BUNDLE_IDENTIFIER = dev.local.fogplay.webtest;
+        PRODUCT_NAME = FogPlay;
+        TARGETED_DEVICE_FAMILY = 1;
+        SUPPORTS_MACCATALYST = NO;
+      };
+      name = Debug;
+    };
+    D00000000000000000000004 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CODE_SIGN_STYLE = Automatic;
+        INFOPLIST_FILE = App/Info.plist;
+        PRODUCT_BUNDLE_IDENTIFIER = dev.local.fogplay.webtest;
+        PRODUCT_NAME = FogPlay;
+        TARGETED_DEVICE_FAMILY = 1;
+        SUPPORTS_MACCATALYST = NO;
+      };
+      name = Release;
+    };
+  };
+  rootObject = A00000000000000000000001;
+}
