@@ -116,8 +116,19 @@
     pointer:["Мышь","Up Down Mouse0 Mouse2 Enter"]
   };
   const fresh=name=>({keys:presets[name][1].split(" "),scale:100,opacity:name==="pad"?58:72,sense:100,dead:17,leftSense:100,leftDead:17,leftCurve:100,rightCurve:100,wide:{},tall:{}});
-  const defaults=()=>({layoutRevision:2,current:"classic",showStats:true,showTimer:true,showSaves:true,autoPhysical:true,tap:true,fill:false,profiles:Object.fromEntries(Object.keys(presets).map(n=>[n,fresh(n)]))});
+  const defaults=()=>({layoutRevision:2,current:"classic",showStats:true,showTimer:true,showSaves:true,miniHud:false,hudWide:[0,0],hudTall:[0,0],autoPhysical:true,tap:true,fill:false,profiles:Object.fromEntries(Object.keys(presets).map(n=>[n,fresh(n)]))});
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+  // HUD coordinates are normalized to the remaining safe-area space after
+  // measuring the HUD, so rotation and Dynamic Island cannot clip it.
+  function hudPosition(pos,w,h,ew,eh){
+    const x=Array.isArray(pos)&&Number.isFinite(pos[0])?clamp(pos[0],0,1):0;
+    const y=Array.isArray(pos)&&Number.isFinite(pos[1])?clamp(pos[1],0,1):0;
+    return [x*Math.max(0,w-ew),y*Math.max(0,h-eh)];
+  }
+  function hudNormalize(x,y,w,h,ew,eh){
+    const a=Math.max(0,w-ew),b=Math.max(0,h-eh);
+    return [a?clamp(x/a,0,1):0,b?clamp(y/b,0,1):0];
+  }
   // Radial dead zone preserves diagonal direction; 100% curve is linear.
   function stickOutput(dx,dy,max,dead,sense,curve){
     if(![dx,dy,max,dead,sense,curve].every(Number.isFinite)||max<=0)return [0,0];
@@ -132,7 +143,12 @@
     const prefs=defaults();
     const obj=JSON.parse(raw||"{}");
     if(Object.hasOwn(presets,obj?.current) && !["pad","pointer"].includes(obj.current))prefs.current=obj.current;
-    for(const k of ["tap","showStats","showTimer","showSaves","autoPhysical","fill"])if(typeof obj?.[k]==="boolean")prefs[k]=obj[k];
+    for(const k of ["tap","showStats","showTimer","showSaves","miniHud","autoPhysical","fill"])if(typeof obj?.[k]==="boolean")prefs[k]=obj[k];
+    for(const key of ["hudWide","hudTall"]){
+      const xy=obj?.[key];
+      if(Array.isArray(xy)&&xy.length===2&&xy.every(Number.isFinite))
+        prefs[key]=xy.map(n=>clamp(n,0,1));
+    }
     for(const name of Object.keys(presets)){
       const incoming=obj?.profiles?.[name],p=prefs.profiles[name];
       if(!incoming)continue;
@@ -546,6 +562,19 @@
     #sessionTime{font-size:11px;color:#dcf7dd;font-variant-numeric:tabular-nums}
     #sessionTime.warning{color:#ffd39d}
     .bar #sessionTime:not([hidden]){display:flex}
+    #hudBounds{position:absolute;inset:calc(var(--safe-top) + 2px) calc(var(--safe-right) + 2px)
+      calc(var(--safe-bottom) + 2px) calc(var(--safe-left) + 2px);pointer-events:none;z-index:3}
+    #miniHUD{position:absolute;left:0;top:0;width:max-content;max-width:min(170px,100%);max-height:100%;
+      padding:5px 8px;display:grid;gap:3px;border:1px solid #d5e8ff40;border-radius:10px;
+      background:#081421ba;color:#d9f8ef;font:600 11px/1.25 -apple-system,system-ui,sans-serif;
+      font-variant-numeric:tabular-nums;pointer-events:none;overflow:hidden;text-align:left;overflow-wrap:anywhere}
+    #miniHUD .warning{color:#ffd39d}
+    #miniHUD #hudIssue{color:#ffd39d}
+    :host(.hud-moving) #miniHUD{pointer-events:auto;touch-action:none;cursor:grab;
+      border:1px dashed #99f2d9;background:#123435ee;min-width:84px;min-height:44px}
+    :host(.hud-moving) .item{pointer-events:none}
+    :host(.hud-moving) #hudBounds{z-index:4}
+    :host(.hud-moving) .edit{z-index:5}
     :host(.physical){pointer-events:none}
     :host(.physical) :is(.bar,.shade,.edit,.extra){pointer-events:auto}
     :host(.physical) #surface,:host(.physical) #track,:host(.physical) #cursor{display:none}
@@ -654,6 +683,9 @@
     <div id="track"></div><div id="cursor"></div>
     <div id="feedback" hidden><strong>Gamepad API</strong><div><span></span><span></span></div><b>Нажмите кнопку</b></div>
     <div id="surface"></div>
+    <div id="hudBounds"><div id="miniHUD" hidden aria-label="Игровая статистика">
+      <span id="hudStats" hidden></span><span id="hudTime" hidden></span><span id="hudIssue" hidden></span><span id="hudPlaceholder" hidden>HUD · перетащите</span>
+    </div></div>
     <div class="bar collapsed">
       <button id="menuToggle" aria-expanded="false" aria-label="Меню пульта">Пульт ▾</button>
       <div class="modes"><button id="direct">Мышь</button><button id="game">Игра</button><button id="virtual">Геймпад</button><button id="physical">Внешний</button></div>
@@ -680,7 +712,35 @@
     const orientation=()=>innerWidth>innerHeight?"wide":"tall";
     const positions=()=>profile()[orientation()];
     let x,y,buttons=0,stopped=false,noticeTimer,camTimer,prevTime,selected,drag,drawer,draft;
-    let moving=false,tab=0,rx=0,ry=0,bounds,menuOpen=false;
+    let moving=false,hudOnly=false,tab=0,rx=0,ry=0,bounds,menuOpen=false;
+    const hudBounds=$("#hudBounds"),miniHUD=$("#miniHUD");
+    const hudKey=()=>orientation()==="wide"?"hudWide":"hudTall";
+    let hudDisplay="",hudIssueText="";
+    function positionHUD(){
+      if(miniHUD.hidden)return;
+      const [x,y]=hudPosition(prefs[hudKey()],hudBounds.clientWidth,hudBounds.clientHeight,miniHUD.offsetWidth,miniHUD.offsetHeight);
+      miniHUD.style.left=x+"px";miniHUD.style.top=y+"px";
+    }
+    function renderHUD(){
+      const time=$("#sessionTime"),remaining=sessionRemaining();
+      const showStats=prefs.showStats||local;
+      const useHUD=prefs.miniHud;
+      status.hidden=useHUD||!showStats;
+      time.hidden=useHUD||!prefs.showTimer||remaining===null;
+      const numbers=$("#hudStats"),clock=$("#hudTime"),issue=$("#hudIssue"),placeholder=$("#hudPlaceholder");
+      numbers.hidden=!showStats||!hudDisplay;
+      if(numbers.textContent!==hudDisplay)numbers.textContent=hudDisplay;
+      clock.hidden=!prefs.showTimer||remaining===null;
+      const label=remaining===null?"":"МТС "+formatSession(remaining);
+      if(clock.textContent!==label)clock.textContent=label;
+      clock.classList.toggle("warning",remaining!==null&&remaining<=120);
+      issue.hidden=!showStats||!hudIssueText;
+      if(issue.textContent!==hudIssueText)issue.textContent=hudIssueText;
+      const empty=numbers.hidden&&clock.hidden&&issue.hidden;
+      placeholder.hidden=!(moving&&hudOnly&&empty);
+      miniHUD.hidden=!useHUD||!panel.hidden||(moving&&!hudOnly)||(empty&&!hudOnly);
+      positionHUD();
+    }
     let hardwareStatus="none",hardwareLinked=false,autoReturn=false;
     const hardwareAvailable=()=>hardwareStatus!=="none"&&hardwareStatus!=="bridge-error";
     const hardwareMessage=()=>hardwareStatus==="none"?"Подключите контроллер в iOS и нажмите на нём кнопку.":
@@ -1040,9 +1100,11 @@
       $("#cursor").hidden=moving||!panel.hidden;
       $(".bar").hidden=moving||!panel.hidden;
       $(".edit").hidden=!moving;
-      status.hidden=!prefs.showStats&&!local;
       renderSaveNotice();
       host.classList.toggle("moving",moving);
+      host.classList.toggle("hud-moving",moving&&hudOnly);
+      $("#less").hidden=$("#plus").hidden=moving&&hudOnly;
+      renderHUD();
       drawKeys();
     }
     function mode(useDirect,usePad=false,usePhysical=false){
@@ -1073,13 +1135,21 @@
     };
     function consume(e){e.stopPropagation();e.preventDefault();}
     root.addEventListener("pointerdown",e=>{
+      if(moving&&hudOnly&&panel.hidden&&e.target.closest("#miniHUD")){
+        consume(e);
+        if(drag)return;
+        const r=miniHUD.getBoundingClientRect();
+        drag={id:e.pointerId,el:miniHUD,hud:true,x:e.clientX-r.left,y:e.clientY-r.top};
+        try{miniHUD.setPointerCapture(e.pointerId);}catch{}
+        return;
+      }
       const el=e.target.closest("[data-code],[data-key],#track");
       if(!el||!panel.hidden)return;
       const k=el.dataset.code||el.dataset.key;
       consume(e);
       if(pointers.has(e.pointerId))release(e.pointerId);
       if(moving){
-        if(!k||drag)return;
+        if(hudOnly||!k||drag)return;
         selected=k;
         surface.querySelector(".focus")?.classList.remove("focus");el.classList.add("focus");
         $(".edit span").textContent=label(k);
@@ -1103,6 +1173,12 @@
       if(drag?.id===e.pointerId){
         consume(e);
         const el=drag.el;
+        if(drag.hud){
+          const r=hudBounds.getBoundingClientRect();
+          prefs[hudKey()]=hudNormalize(e.clientX-r.left-drag.x,e.clientY-r.top-drag.y,hudBounds.clientWidth,
+            hudBounds.clientHeight,miniHUD.offsetWidth,miniHUD.offsetHeight);
+          positionHUD();return;
+        }
         const w=Math.max(1,surface.clientWidth-el.offsetWidth),h=Math.max(1,surface.clientHeight-el.offsetHeight);
         const nx=clamp(e.clientX-drag.x,0,w),ny=clamp(e.clientY-drag.y,0,h);
         el.style.left=nx+"px";el.style.top=ny+"px";
@@ -1295,6 +1371,16 @@
         }
         switcher("Пинг и FPS","showStats");
         if(comp){switcher("Таймер МТС","showTimer");paragraph("Время берётся из обновлений МТС. Возможна автоматическая оплата следующего периода.");}
+        const hudTitle=document.createElement("h4");hudTitle.textContent="Игровой HUD";body.append(hudTitle);
+        switcher("Отдельная компактная панель","miniHud");
+        button(body,"Расположение HUD",()=>{
+          prefs.miniHud=true;hudOnly=true;moving=true;panel.hidden=true;selected=null;
+          $(".edit span").textContent="HUD";redraw();note("Перетащите HUD и нажмите «Готово»");
+        });
+        button(body,"Сбросить положение HUD",()=>{
+          prefs.hudWide=[0,0];prefs.hudTall=[0,0];note("Положение HUD сброшено");
+        });
+        paragraph("HUD не перехватывает игровые касания. Расположение запоминается отдельно для портретной и альбомной ориентации. «Пинг и FPS» и «Таймер МТС» управляют показателями.");
         if(comp){
           switcher("Заполнить экран (геймпад)","fill");
           paragraph("В полноэкранном режиме заполнение убирает боковые полосы ценой обрезки краёв кадра. Для мыши используется полный кадр.");
@@ -1344,7 +1430,7 @@
       if(!draft)draft={prefs:JSON.stringify(prefs),direct,virtual,physical};
       if(physical)syncHardware(false);
       $("#notice").hidden=true;
-      moving=false;panel.hidden=false;selected=null;redraw();selectTab(tab);
+      moving=false;hudOnly=false;panel.hidden=false;selected=null;redraw();selectTab(tab);
     }
     function endEdit(save){
       if(!draft)return;
@@ -1352,7 +1438,7 @@
       if(save)persist();
       else{prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;physical=draft.physical;}
       menu(false);
-      draft=null;selected=null;moving=false;panel.hidden=true;redraw();
+      draft=null;selected=null;moving=false;hudOnly=false;panel.hidden=true;redraw();
       if(save && (!virtual || !["pending","error"].includes(padState)))note(presets[profileName()][0]+" · сохранено");
     }
     $("#setup").onclick=settings;
@@ -1360,7 +1446,7 @@
     $("#save").onclick=$("#done").onclick=()=>endEdit(true);
     $("#cancel").onclick=()=>endEdit(false);
     $("#place").onclick=()=>{
-      moving=true;panel.hidden=true;
+      moving=true;hudOnly=false;panel.hidden=true;
       $(".edit span").textContent="Выберите";
       redraw();note("Перетащите кнопку. Размер меняется − и +");
     };
@@ -1399,12 +1485,14 @@
       const display=(issue?text+" · "+issue:text)+(physical?(hardwareAvailable()?" · Внешний":" · Нет геймпада"):"");
       if(status.textContent!==display)status.textContent=display;
       const time=$("#sessionTime"),remaining=sessionRemaining();
-      time.hidden=!prefs.showTimer||remaining===null;
       if(remaining!==null){
         const label="МТС "+formatSession(remaining);
         if(time.textContent!==label)time.textContent=label;
         time.classList.toggle("warning",remaining<=120);
       }
+      hudDisplay=text;
+      hudIssueText=[issue,physical&&!hardwareAvailable()?"Нет геймпада":""].filter(Boolean).join(" · ");
+      renderHUD();
       if(local&&physical&&!draft&&!moving){
         const actual=Array.from(navigator.getGamepads?.()||[]).find(p=>p?.connected&&!p.id.startsWith("Fog Test Touch"));
         feedback.hidden=!actual;
