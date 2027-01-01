@@ -1,0 +1,31 @@
+name: Build Fog Test IPA
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-preview.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check JavaScript and fullscreen state
+        run: |
+          node --check App/Web/remote.js
+          node Tests/fullscreen-state.cjs
+      - name: Build unsigned iPhone IPA
+        run: bash tools/ipa-mac.sh
+      - name: Validate IPA
+        run: |
+          python3 Tests/check_ipa.py build/FogPlay-unsigned.ipa
+          mv build/FogPlay-unsigned.ipa build/FogPlay-iOS-0.3.1-unsigned.ipa
+          shasum -a 256 build/FogPlay-iOS-0.3.1-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fog-Test-0.3.1-Beta-unsigned
+          path: build/FogPlay-iOS-0.3.1-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 1

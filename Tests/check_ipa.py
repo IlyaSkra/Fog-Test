@@ -49,10 +49,11 @@ def check_ipa(path):
     if not build_id or platform != 2:
         raise ValueError('Missing UUID or iPhoneOS target')
     print(info['CFBundleShortVersionString'], info['CFBundleVersion'], build_id, 'ivar offsets', offsets)
-    # This app defines one object property. The first 8 bytes of any ObjC
-    # object are reserved for isa, including a direct subclass of NSObject.
-    if len(offsets) != 1 or any(n < 8 or n % 8 for n in offsets):
-        raise ValueError('Invalid object field layout for SceneDelegate')
+    # Fullscreen adds object, integer and BOOL ivars to FogScreenController.
+    # BOOL fields can legitimately be packed at byte offsets. Preserve the
+    # fundamental runtime layout check without assuming one aligned field.
+    if len(offsets) < 7 or any(n < 8 for n in offsets):
+        raise ValueError('Invalid Objective-C object field layout')
     return build_id
 
 

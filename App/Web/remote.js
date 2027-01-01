@@ -5,6 +5,33 @@
       !/(^|\.)(fogplay|remoteplay)\.mts\.ru$/i.test(location.hostname))) return "outside";
   if (window.fogTogglePad) return "ready";
   const comp=location.origin==="https://fogplay.mts.ru" && /^\/comp\/?$/.test(location.pathname);
+  // CSS fullscreen stays in the current document. Native UI provides the
+  // explicit escape button; this never calls the WebKit Fullscreen API.
+  let immersiveStyle=null;
+  window.fogSetImmersive=on=>{
+    if(!on){
+      document.documentElement.removeAttribute("data-fog-immersive");
+      immersiveStyle?.remove();immersiveStyle=null;
+      return "off";
+    }
+    if(!local && !comp && !/(^|\.)remoteplay\.mts\.ru$/i.test(location.hostname))return "missing";
+    if(!immersiveStyle){
+      immersiveStyle=document.createElement("style");
+      immersiveStyle.textContent=`
+        html[data-fog-immersive]{overscroll-behavior:none;--fog-immersive-offset:48px}
+        html[data-fog-immersive] body{overscroll-behavior:none}
+        html[data-fog-immersive] body[data-fog-web] #stream:not([hidden]),
+        html[data-fog-immersive] body[data-fog-web] #canvas-mirror:not([hidden]){
+          position:fixed!important;inset:0!important;width:100%!important;
+          height:100%!important;object-fit:contain!important
+        }
+      `;
+      document.head.append(immersiveStyle);
+    }
+    document.documentElement.setAttribute("data-fog-immersive","");
+    return "on";
+  };
+  window.addEventListener("pagehide",()=>window.fogSetImmersive(false));
   const fullElement=()=>document.fullscreenElement || document.webkitFullscreenElement;
   const container=()=>{
     const full=fullElement();
@@ -120,7 +147,7 @@
     <style>
     :host{all:initial;display:block;position:fixed;inset:0;z-index:2147483647;
       font:600 14px/1.2 -apple-system,system-ui,sans-serif;color:#f5f8ff;
-      --mint:#99f2d9;--line:#ffffff22;--dim:#b5c5d9;--top:max(8px,env(safe-area-inset-top));
+      --mint:#99f2d9;--line:#ffffff22;--dim:#b5c5d9;--top:calc(max(8px,env(safe-area-inset-top)) + var(--fog-immersive-offset,0px));
       user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;}
     *,*:before,*:after{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
     [hidden]{display:none!important}

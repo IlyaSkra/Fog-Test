@@ -277,3 +277,51 @@ enum { UIKeyboardTypeURL=3, UITextAutocorrectionTypeNo=1, UITextAutocapitalizati
 - (NSString *)stringForKey:(NSString *)key;
 - (void)setObject:(id)obj forKey:(NSString *)key;
 @end
+
+// App-owned fullscreen uses documented UIKit interfaces only.
+typedef NSUInteger UIRectEdge;
+typedef struct { double top, left, bottom, right; } UIEdgeInsets;
+enum { UIRectEdgeNone=0, UIRectEdgeAll=15,
+       UIViewAutoresizingFlexibleWidth=2, UIViewAutoresizingFlexibleHeight=16,
+       UIButtonTypeSystem=1, UIControlStateNormal=0, UIControlEventTouchUpInside=64 };
+static inline CGRect CGRectMake(double x,double y,double w,double h) {
+    return (CGRect){{x,y},{w,h}};
+}
+static inline double CGRectGetMidX(CGRect r) { return r.origin.x+r.size.width/2; }
+@interface UIColor (FogScreen)
++ (UIColor *)whiteColor;
++ (UIColor *)colorWithWhite:(double)white alpha:(double)alpha;
+@end
+@interface UIView (FogScreen)
+- (instancetype)initWithFrame:(CGRect)frame;
+@property CGRect frame;
+@property(readonly) CGRect bounds;
+@property NSUInteger autoresizingMask;
+@property BOOL hidden;
+@property(copy) NSString *accessibilityLabel;
+@property(readonly) UIEdgeInsets safeAreaInsets;
+- (void)addSubview:(UIView *)view;
+- (void)setNeedsLayout;
+@end
+@interface UIButton : UIView
++ (instancetype)buttonWithType:(NSInteger)type;
+- (void)setTitle:(NSString *)title forState:(NSUInteger)state;
+- (void)setTitleColor:(UIColor *)color forState:(NSUInteger)state;
+- (void)addTarget:(id)target action:(SEL)action forControlEvents:(NSUInteger)events;
+@end
+@interface UIGestureRecognizer : NSObject
+@property BOOL enabled;
+@end
+@interface UIViewController (FogScreen)
+- (void)viewDidLayoutSubviews;
+- (void)viewWillDisappear:(BOOL)animated;
+- (void)setNeedsStatusBarAppearanceUpdate;
+- (void)setNeedsUpdateOfScreenEdgesDeferringSystemGestures;
+@end
+@interface UINavigationController (FogScreen)
+@property(readonly) UIGestureRecognizer *interactivePopGestureRecognizer;
+- (void)setNavigationBarHidden:(BOOL)hidden animated:(BOOL)animated;
+@end
+@interface UINavigationItem (FogScreen)
+@property(strong) UIBarButtonItem *rightBarButtonItem;
+@end

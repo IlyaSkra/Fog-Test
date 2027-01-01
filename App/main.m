@@ -44,8 +44,119 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
                                                      contentWorld:world name:@"fogPad"];
 }
 
+// App-owned fullscreen: keep the same WKWebView and its live connection.
+// No WebKit/AVKit fullscreen presentation is created, so its swipe-to-dismiss
+// recognizer is never involved. The explicit native exit button stays visible.
+@interface FogScreenController : UIViewController
+@property (nonatomic, strong) WKWebView *browser;
+@property (nonatomic, strong) UIButton *screenExit;
+@property (nonatomic) BOOL gameScreen;
+@property (nonatomic) BOOL savedWebSwipe;
+@property (nonatomic) BOOL savedPopSwipe;
+@property (nonatomic) NSUInteger screenRequest;
+- (void)installBrowser:(WKWebView *)web;
+- (void)toggleGameScreen;
+- (void)exitGameScreen;
+- (WKContentWorld *)screenWorld;
+@end
+
+@interface FogNavigationController : UINavigationController
+@end
+
+@implementation FogNavigationController
+- (UIViewController *)childViewControllerForStatusBarHidden { return self.topViewController; }
+- (UIViewController *)childViewControllerForScreenEdgesDeferringSystemGestures { return self.topViewController; }
+@end
+
+@implementation FogScreenController
+- (WKContentWorld *)screenWorld { return [WKContentWorld pageWorld]; }
+
+- (void)installBrowser:(WKWebView *)web {
+    UIView *container = [[UIView alloc] initWithFrame:CGRectZero];
+    container.backgroundColor = [UIColor blackColor];
+    self.browser = web;
+    web.frame = container.bounds;
+    web.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [container addSubview:web];
+
+    UIButton *exit = [UIButton buttonWithType:UIButtonTypeSystem];
+    [exit setTitle:@"Выйти" forState:UIControlStateNormal];
+    [exit setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    exit.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
+    exit.accessibilityLabel = @"Выйти из полноэкранного режима";
+    [exit addTarget:self action:@selector(exitGameScreen) forControlEvents:UIControlEventTouchUpInside];
+    exit.hidden = YES;
+    self.screenExit = exit;
+    [container addSubview:exit];
+    self.view = container;
+}
+
+- (BOOL)prefersStatusBarHidden { return self.gameScreen; }
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures {
+    return self.gameScreen ? UIRectEdgeAll : UIRectEdgeNone;
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect bounds = self.view.bounds;
+    // Keep an actual 44-point target inside the safe area after rotation.
+    self.screenExit.frame = CGRectMake(CGRectGetMidX(bounds) - 38,
+        self.view.safeAreaInsets.top + 2, 76, 44);
+}
+- (void)applyGameScreen:(BOOL)enabled {
+    if (self.gameScreen == enabled) return;
+    UINavigationController *navigation = self.navigationController;
+    if (enabled) {
+        self.savedWebSwipe = self.browser.allowsBackForwardNavigationGestures;
+        self.savedPopSwipe = navigation.interactivePopGestureRecognizer.enabled;
+        self.browser.allowsBackForwardNavigationGestures = NO;
+        navigation.interactivePopGestureRecognizer.enabled = NO;
+    }
+    self.gameScreen = enabled;
+    self.edgesForExtendedLayout = enabled ? UIRectEdgeAll : UIRectEdgeNone;
+    self.screenExit.hidden = !enabled;
+    [navigation setNavigationBarHidden:enabled animated:NO];
+    if (!enabled) {
+        self.browser.allowsBackForwardNavigationGestures = self.savedWebSwipe;
+        navigation.interactivePopGestureRecognizer.enabled = self.savedPopSwipe;
+    }
+    [self setNeedsStatusBarAppearanceUpdate];
+    [navigation setNeedsStatusBarAppearanceUpdate];
+    [self setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
+    [navigation setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
+    [self.view setNeedsLayout];
+}
+- (void)toggleGameScreen {
+    if (self.gameScreen) { [self exitGameScreen]; return; }
+    NSUInteger request = ++self.screenRequest;
+    [self.browser evaluateJavaScript:@"window.fogSetImmersive?.(true) || 'missing'"
+       inFrame:nil inContentWorld:[self screenWorld] completionHandler:^(id value, NSError *error) {
+        if (request != self.screenRequest || self.navigationController.topViewController != self) return;
+        if (!error && [value isKindOfClass:[NSString class]] && [value isEqualToString:@"on"]) {
+            [self applyGameScreen:YES];
+        } else {
+            UIAlertController *box = [UIAlertController alertControllerWithTitle:@"Полный экран"
+                message:@"Откройте веб-плеер МТС или локальный тест."
+                preferredStyle:UIAlertControllerStyleAlert];
+            [box addAction:[UIAlertAction actionWithTitle:@"ОК" style:UIAlertActionStyleCancel handler:nil]];
+            if (!self.presentedViewController) [self presentViewController:box animated:YES completion:nil];
+        }
+    }];
+}
+- (void)exitGameScreen {
+    ++self.screenRequest;
+    if (!self.gameScreen) return;
+    [self applyGameScreen:NO];
+    [self.browser evaluateJavaScript:@"window.fogSetImmersive?.(false)"
+       inFrame:nil inContentWorld:[self screenWorld] completionHandler:nil];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [self exitGameScreen];
+    [super viewWillDisappear:animated];
+}
+@end
+
 // The free check is a separate, local-only page. Keep the existing browser alive.
-@interface TestController : UIViewController
+@interface TestController : FogScreenController
 @end
 @implementation TestController
 - (void)loadView {
@@ -56,14 +167,16 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
     config.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
     config.allowsInlineMediaPlayback = YES;
     config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+    config.preferences.elementFullscreenEnabled = NO;
     WKWebView *web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
-    self.view = web;
+    [self installBrowser:web];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Экран" style:UIBarButtonItemStylePlain target:self action:@selector(toggleGameScreen)];
     NSURL *file = resource(@"test", @"html");
     [web loadFileURL:file allowingReadAccessToURL:file.URLByDeletingLastPathComponent];
 }
 @end
 
-@interface LauncherController : UIViewController <WKNavigationDelegate, WKUIDelegate>
+@interface LauncherController : FogScreenController <WKNavigationDelegate, WKUIDelegate>
 @end
 
 @interface StreamController : LauncherController
@@ -102,7 +215,7 @@ static NSURL *pastedURL(NSString *value) {
 @implementation LauncherController
 - (BOOL)standalone { return NO; }
 - (BOOL)privateStore { return NO; }
-- (WKWebView *)browser { return (WKWebView *)self.view; }
+- (WKContentWorld *)screenWorld { return [WKContentWorld defaultClientWorld]; }
 
 - (UIBarButtonItem *)button:(NSString *)title action:(SEL)action {
     return [[UIBarButtonItem alloc] initWithTitle:title style:UIBarButtonItemStylePlain target:self action:action];
@@ -135,17 +248,18 @@ static NSURL *pastedURL(NSString *value) {
         [config.userContentController addUserScript:pad];
     }
     config.defaultWebpagePreferences.preferredContentMode = WKContentModeDesktop;
-    config.preferences.elementFullscreenEnabled = YES;
+    config.preferences.elementFullscreenEnabled = NO;
     config.allowsInlineMediaPlayback = YES;
     config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     WKWebView *web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
     web.navigationDelegate = self;
     web.UIDelegate = self;
-    web.allowsBackForwardNavigationGestures = YES;
-    self.view = web;
+    web.allowsBackForwardNavigationGestures = !self.standalone;
+    [self installBrowser:web];
     if (!self.standalone) self.navigationItem.leftBarButtonItems = @[[self button:@"‹" action:@selector(back)],
                                               [self button:@"ПК" action:@selector(computers)]];
-    self.navigationItem.rightBarButtonItems = @[[self button:@"Видео" action:@selector(videoMenu)],
+    self.navigationItem.rightBarButtonItems = @[[self button:@"Экран" action:@selector(toggleGameScreen)],
+                                               [self button:@"Видео" action:@selector(videoMenu)],
                                                [self button:@"Пульт" action:@selector(remote)]];
     if (!self.standalone) [self home];
 }
@@ -244,7 +358,7 @@ static NSURL *pastedURL(NSString *value) {
         if ([status isEqualToString:@"on"]) {
             self.browser.allowsBackForwardNavigationGestures = NO;
         } else {
-            self.browser.allowsBackForwardNavigationGestures = !computerPage(self.browser.URL);
+            self.browser.allowsBackForwardNavigationGestures = !self.gameScreen && !self.standalone && !computerPage(self.browser.URL);
             if ([status isEqualToString:@"off"]) return;
             [self showTitle:@"Пульт" text:error ? @"Страница ещё не готова." :
                 @"Откройте игровой поток Fog Play. Проверить кнопки без аренды можно через «Видео → Тест без аренды»."
@@ -335,8 +449,11 @@ static NSURL *pastedURL(NSString *value) {
     } else self.navigationItem.title = @"Переход закрыт";
 }
 
+- (void)webView:(WKWebView *)web didStartProvisionalNavigation:(WKNavigation *)navigation {
+    [self exitGameScreen];
+}
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
-    web.allowsBackForwardNavigationGestures = !computerPage(web.URL);
+    web.allowsBackForwardNavigationGestures = !self.gameScreen && !self.standalone && !computerPage(web.URL);
     self.navigationItem.title = web.URL.host;
 }
 - (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -346,6 +463,7 @@ static NSURL *pastedURL(NSString *value) {
     [self webView:web didFailNavigation:navigation withError:error];
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)web {
+    [self exitGameScreen];
     self.navigationItem.title = @"Видео → Обновить";
 }
 @end
@@ -366,7 +484,7 @@ static NSURL *pastedURL(NSString *value) {
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
       options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-    self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:[LauncherController new]];
+    self.window.rootViewController = [[FogNavigationController alloc] initWithRootViewController:[LauncherController new]];
     [self.window makeKeyAndVisible];
 }
 @end
