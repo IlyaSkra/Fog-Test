@@ -55,6 +55,10 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
 @property (nonatomic) BOOL savedPopSwipe;
 @property (nonatomic) UIScrollViewContentInsetAdjustmentBehavior savedInsetBehavior;
 @property (nonatomic) NSUInteger screenRequest;
+@property (nonatomic) BOOL ownsIdleTimer;
+@property (nonatomic) BOOL safeInsetsSent;
+@property (nonatomic) UIEdgeInsets lastSafeInsets;
+- (void)updateStreamAwake:(BOOL)active;
 - (void)installBrowser:(WKWebView *)web;
 - (void)toggleGameScreen;
 - (void)exitGameScreen;
@@ -112,7 +116,9 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
     // The full-size video may extend behind the notch; the controls must not.
     self.screenExit.frame = CGRectMake(CGRectGetMaxX(bounds) - MAX(8, safe.right) - 44,
         MAX(6, safe.top), 44, 44);
-    if (self.gameScreen) {
+    if (self.gameScreen && (!self.safeInsetsSent || !UIEdgeInsetsEqualToEdgeInsets(safe,self.lastSafeInsets))) {
+        self.safeInsetsSent = YES;
+        self.lastSafeInsets = safe;
         NSString *js = [NSString stringWithFormat:@"window.fogSetSafeInsets?.(%g,%g,%g,%g)",
             (double)safe.top,(double)safe.right,(double)safe.bottom,(double)safe.left];
         [self.browser evaluateJavaScript:js inFrame:nil inContentWorld:[self screenWorld] completionHandler:nil];
@@ -130,6 +136,7 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
         navigation.interactivePopGestureRecognizer.enabled = NO;
     }
     self.gameScreen = enabled;
+    self.safeInsetsSent = NO;
     self.edgesForExtendedLayout = enabled ? UIRectEdgeAll : UIRectEdgeNone;
     self.screenExit.hidden = !enabled;
     [navigation setNavigationBarHidden:enabled animated:NO];
@@ -168,9 +175,42 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
     [self.browser evaluateJavaScript:@"window.fogSetImmersive?.(false)"
        inFrame:nil inContentWorld:[self screenWorld] completionHandler:nil];
 }
+- (void)updateStreamAwake:(BOOL)active {
+    UIApplication *app = [UIApplication sharedApplication];
+    if (active && self.navigationController.topViewController == self &&
+        self.viewIfLoaded.window && app.applicationState == UIApplicationStateActive) {
+        app.idleTimerDisabled = YES;
+        self.ownsIdleTimer = YES;
+    } else if (self.ownsIdleTimer) {
+        app.idleTimerDisabled = NO;
+        self.ownsIdleTimer = NO;
+    }
+}
 - (void)viewWillDisappear:(BOOL)animated {
+    [self updateStreamAwake:NO];
     [self exitGameScreen];
     [super viewWillDisappear:animated];
+}
+@end
+
+// Restricted, isolated bridge only reports whether video is playing.
+@interface FogPlaybackActivity : NSObject <WKScriptMessageHandlerWithReply>
+@property (nonatomic, weak) FogScreenController *owner;
+@end
+@implementation FogPlaybackActivity
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message
+                 replyHandler:(void (^)(id, NSString *))reply {
+    if (!message.frameInfo.isMainFrame || !streamURL(message.frameInfo.request.URL) ||
+        ![message.body isKindOfClass:[NSString class]]) {
+        reply(nil, @"Unavailable"); return;
+    }
+    NSString *state = message.body;
+    if (![state isEqualToString:@"active"] && ![state isEqualToString:@"inactive"]) {
+        reply(nil, @"Invalid state"); return;
+    }
+    [self.owner updateStreamAwake:[state isEqualToString:@"active"]];
+    reply(@"ok", nil);
 }
 @end
 
@@ -254,6 +294,10 @@ static NSURL *pastedURL(NSString *value) {
         [config.userContentController addUserScript:userScript];
     }
     addPadStorage(config, [WKContentWorld defaultClientWorld]);
+    FogPlaybackActivity *activity = [FogPlaybackActivity new];
+    activity.owner = self;
+    [config.userContentController addScriptMessageHandlerWithReply:activity
+        contentWorld:[WKContentWorld defaultClientWorld] name:@"fogPlayback"];
     NSString *gamepad = script(@"gamepad");
     if (gamepad.length) {
         WKUserScript *input = [[WKUserScript alloc] initWithSource:gamepad
@@ -297,6 +341,8 @@ static NSURL *pastedURL(NSString *value) {
         [menu addAction:[UIAlertAction actionWithTitle:@"Сменить вид страницы" style:UIAlertActionStyleDefault
             handler:^(UIAlertAction *action) { [self videoAction:@"layout"]; }]];
     }
+    [menu addAction:[UIAlertAction actionWithTitle:@"Сеть и стабильность" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) { [self networkMenu]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Проверить кадры" style:UIAlertActionStyleDefault
         handler:^(UIAlertAction *action) { [self videoAction:@"frames"]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Другой вывод видео" style:UIAlertActionStyleDefault
@@ -307,6 +353,29 @@ static NSURL *pastedURL(NSString *value) {
         handler:^(UIAlertAction *action) { [self refresh]; }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:menu animated:YES completion:nil];
+}
+
+- (void)networkMenu {
+    [self.browser evaluateJavaScript:@"window.fogNetworkReport?.() || 'Откройте веб-трансляцию МТС.'"
+        inFrame:nil inContentWorld:[WKContentWorld defaultClientWorld] completionHandler:^(id value, NSError *error) {
+        if (self.navigationController.topViewController != self || self.presentedViewController) return;
+        NSString *report = !error && [value isKindOfClass:[NSString class]] ? value : @"Сведения о потоке пока недоступны.";
+        UIAlertController *box = [UIAlertController alertControllerWithTitle:@"Сеть и стабильность"
+            message:report preferredStyle:UIAlertControllerStyleAlert];
+        if (computerPage(self.browser.URL)) {
+            [box addAction:[UIAlertAction actionWithTitle:@"Скорость (ниже качество)" style:UIAlertActionStyleDefault
+                handler:^(UIAlertAction *action) {
+                    [self.browser evaluateJavaScript:@"window.fogNetworkSpeed?.() || 'Настройка недоступна.'"
+                        inFrame:nil inContentWorld:[WKContentWorld defaultClientWorld]
+                        completionHandler:^(id result, NSError *err) {
+                            [self showTitle:@"Стабильный поток" text:(!err && [result isKindOfClass:[NSString class]]) ? result : @"Настройка недоступна."
+                                accept:@"ОК" cancel:NO reply:nil];
+                        }];
+                }]];
+        }
+        [box addAction:[UIAlertAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:box animated:YES completion:nil];
+    }];
 }
 
 - (void)askLink {
@@ -418,6 +487,13 @@ static NSURL *pastedURL(NSString *value) {
     [self.browser loadRequest:self.lastStreamRequest];
 }
 - (void)refresh {
+    if (self.browser.URL && (self.standalone || computerPage(self.browser.URL))) {
+        [self showTitle:@"Обновить игровой плеер?" text:@"МТС предупреждает, что обновление вкладки может прервать трансляцию и завершить аренду. Если кадры зависли, сначала попробуйте режим «Скорость»."
+            accept:@"Обновить" cancel:YES reply:^(BOOL accepted) {
+                if (accepted) [self.browser reload];
+            }];
+        return;
+    }
     if (self.browser.URL) [self.browser reload];
     else if (self.lastStreamRequest) {
         self.navigationItem.title = @"Загрузка…";
@@ -481,6 +557,7 @@ static NSURL *pastedURL(NSString *value) {
 }
 
 - (void)webView:(WKWebView *)web didStartProvisionalNavigation:(WKNavigation *)navigation {
+    [self updateStreamAwake:NO];
     [self exitGameScreen];
     self.navigationItem.title = @"Загрузка…";
 }
@@ -489,12 +566,16 @@ static NSURL *pastedURL(NSString *value) {
     self.navigationItem.title = web.URL.host;
 }
 - (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    if (error.code != -999) self.navigationItem.title = @"Ошибка загрузки";
+    if (error.code == -1009) self.navigationItem.title = @"Нет сети";
+    else if (error.code == -1001) self.navigationItem.title = @"Нет ответа сервера";
+    else if (error.code == -1005) self.navigationItem.title = @"Связь прервана";
+    else if (error.code != -999) self.navigationItem.title = @"Ошибка загрузки";
 }
 - (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     [self webView:web didFailNavigation:navigation withError:error];
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)web {
+    [self updateStreamAwake:NO];
     [self exitGameScreen];
     self.navigationItem.title = @"Видео → Обновить";
 }
@@ -518,6 +599,12 @@ static NSURL *pastedURL(NSString *value) {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.rootViewController = [[FogNavigationController alloc] initWithRootViewController:[LauncherController new]];
     [self.window makeKeyAndVisible];
+}
+- (void)sceneWillResignActive:(UIScene *)scene {
+    [UIApplication sharedApplication].idleTimerDisabled = NO;
+}
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+    [UIApplication sharedApplication].idleTimerDisabled = NO;
 }
 @end
 

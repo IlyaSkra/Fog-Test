@@ -115,7 +115,10 @@ __attribute__((objc_root_class))
 @property(strong) UIViewController *rootViewController;
 - (void)makeKeyAndVisible;
 @end
+enum { UIApplicationStateActive=0 };
 @interface UIApplication : UIResponder
+@property BOOL idleTimerDisabled;
+@property(readonly) NSInteger applicationState;
 + (instancetype)sharedApplication;
 - (void)openURL:(NSURL *)url options:(NSDictionary *)opts completionHandler:(void (^)(BOOL))completion;
 @end
@@ -283,6 +286,9 @@ enum { UIKeyboardTypeURL=3, UITextAutocorrectionTypeNo=1, UITextAutocapitalizati
 // App-owned fullscreen uses documented UIKit interfaces only.
 typedef NSUInteger UIRectEdge;
 typedef struct { double top, left, bottom, right; } UIEdgeInsets;
+static inline BOOL UIEdgeInsetsEqualToEdgeInsets(UIEdgeInsets a, UIEdgeInsets b) {
+    return a.top==b.top&&a.left==b.left&&a.bottom==b.bottom&&a.right==b.right;
+}
 enum { UIRectEdgeNone=0, UIRectEdgeAll=15,
        UIViewAutoresizingFlexibleWidth=2, UIViewAutoresizingFlexibleHeight=16,
        UIButtonTypeSystem=1, UIControlStateNormal=0, UIControlEventTouchUpInside=64 };
@@ -306,6 +312,7 @@ static inline double CGRectGetMaxX(CGRect r) { return r.origin.x+r.size.width; }
 + (UIColor *)colorWithWhite:(double)white alpha:(double)alpha;
 @end
 @interface UIView (FogScreen)
+@property(readonly) UIWindow *window;
 - (instancetype)initWithFrame:(CGRect)frame;
 @property CGRect frame;
 @property(readonly) CGRect bounds;
@@ -327,6 +334,7 @@ static inline double CGRectGetMaxX(CGRect r) { return r.origin.x+r.size.width; }
 @property BOOL enabled;
 @end
 @interface UIViewController (FogScreen)
+@property(readonly) UIView *viewIfLoaded;
 - (void)loadViewIfNeeded;
 - (void)viewDidLayoutSubviews;
 - (void)viewWillDisappear:(BOOL)animated;

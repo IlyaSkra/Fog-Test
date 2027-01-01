@@ -163,6 +163,151 @@
   readPrefs();
   window.addEventListener("pageshow",e=>{if(e.persisted)readPrefs();});
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)readPrefs();});
+  // No network requests: use the player's own displayed RTT and browser
+  // playback counters. Dropped video frames are not WebRTC packet loss.
+  function createStreamMeter(){
+    let prev=null,seen=false,streak=0,stalls=0,samples=[];
+    return {
+      reset(){prev=null;seen=false;streak=0;stalls=0;samples=[];},
+      breakWindow(){prev=null;streak=0;samples=[];},
+      sample(now,total,dropped,ping){
+        const valid=Number.isFinite(total)&&total>=0;
+        const current={now,total,dropped,ping};
+        const delta=valid&&prev&&Number.isFinite(prev.total)?total-prev.total:null;
+        const dt=prev?now-prev.now:0;
+        const comparable=delta!==null&&delta>=0&&dt>=1400&&dt<=4500;
+        let fps=null,dropRate=null, stalled=false;
+        if(comparable){
+          fps=delta*1000/dt;
+          const d=Number.isFinite(dropped)&&Number.isFinite(prev.dropped)?dropped-prev.dropped:null;
+          if(delta>0&&d!==null&&d>=0&&d<=delta)dropRate=d/delta;
+          stalled=seen&&delta===0;
+          if(stalled)stalls++;
+          if(seen&&(stalled||(delta>=12&&dropRate!==null&&dropRate>=.15)))streak++;
+          else streak=0;
+        }else{streak=0;samples=[];if(delta!==null&&delta<0)seen=false;}
+        if(valid&&total>0)seen=true;
+        if(comparable&&Number.isFinite(ping)){
+          samples.push(ping);if(samples.length>6)samples.shift();
+        }
+        prev=current;
+        return {fps,dropRate,stalled,stalls,streak,seen,
+          swing:samples.length>=3?Math.max(...samples)-Math.min(...samples):null,
+          bad:seen&&streak>=3};
+      }
+    };
+  }
+  const meter=createStreamMeter();
+  const networkWorld=comp||(!local&&/(^|\.)remoteplay\.mts\.ru$/i.test(location.hostname));
+  const activityBridge=window.webkit?.messageHandlers?.fogPlayback;
+  let monitoredVideo=null,monitoredSource=null,networkTimer=null,networkNow=null;
+  let awakeSent=null,lastAwakeMessage=-Infinity,autoGuard=false,autoTried=false,guardNote="";
+  const finite=n=>Number.isFinite(n)?n:null;
+  function siteMetric(id,regex){
+    if(!comp)return null;
+    const match=document.getElementById(id)?.textContent?.match(regex);
+    return match?finite(Number(match[1])):null;
+  }
+  function notifyAwake(active,force=false){
+    if(!activityBridge)return;
+    const now=performance.now();
+    if(force||active!==awakeSent||(active&&now-lastAwakeMessage>9000)){
+      awakeSent=active;lastAwakeMessage=now;
+      activityBridge.postMessage(active?"active":"inactive").catch(()=>{awakeSent=null;});
+    }
+  }
+  function streamVideo(){
+    if(!networkWorld)return null;
+    return window.fogSource || (comp?document.querySelector("video#stream"):
+      [...document.querySelectorAll("video")].find(v=>v.srcObject?.getVideoTracks?.().some(t=>t.readyState==="live"))) || null;
+  }
+  function streamActive(v){
+    if(!v||document.hidden||v.paused||v.ended||v.error||!v.isConnected)return false;
+    const tracks=v.srcObject?.getVideoTracks?.();
+    if(tracks?.length)return tracks.some(t=>t.readyState==="live");
+    return !v.srcObject&&!Number.isFinite(v.duration)&&v.readyState>=2&&v.videoWidth>0;
+  }
+  function requestSpeed(){
+    if(!comp||!streamActive(streamVideo()))return "Сначала откройте активную трансляцию.";
+    const el=document.querySelector("#exampleModal #speed-button.settings_buttons");
+    if(!el?.isConnected||el.disabled||el.hasAttribute("href")||
+        el.getAttribute("aria-disabled")==="true"||getComputedStyle(el).pointerEvents==="none")
+      return "МТС сейчас не предлагает настройку «Скорость».";
+    if(el.classList.contains("settings_buttons_active"))return "Режим «Скорость» уже включён.";
+    el.click();
+    return el.classList.contains("settings_buttons_active")?
+      "МТС · Скорость включена. Качество может снизиться.":
+      "Запрошен режим «Скорость». Проверьте результат в плеере.";
+  }
+  function setGuard(on){
+    autoGuard=!!on&&comp;autoTried=false;guardNote="";
+    meter.breakWindow();
+    return autoGuard;
+  }
+  function sampleNetwork(){
+    const video=streamVideo(),source=video?.srcObject||null;
+    if(video!==monitoredVideo||source!==monitoredSource){
+      monitoredVideo=video;monitoredSource=source;meter.reset();networkNow=null;
+    }
+    const active=streamActive(video);
+    notifyAwake(active);
+    if(!active){
+      meter.breakWindow();
+      networkNow=null;
+      return;
+    }
+    let q;try{q=video.getVideoPlaybackQuality?.();}catch{}
+    const total=finite(q?.totalVideoFrames??video.webkitDecodedFrameCount);
+    const dropped=finite(q?.droppedVideoFrames);
+    const ping=siteMetric("stats-row-ping",/ping\s*:\s*(\d{1,5})\s*ms/i);
+    const remoteFPS=siteMetric("stats-row-fps",/fps\s*:\s*(\d{1,3})/i);
+    const state=meter.sample(performance.now(),total,dropped,ping);
+    networkNow={...state,ping,remoteFPS,width:video.videoWidth,height:video.videoHeight};
+    // Opt-in, one-way and at most one attempt per activation. Never refresh,
+    // start a rental, change ICE, or automatically change frame rate.
+    if(autoGuard&&!autoTried&&state.bad&&!document.querySelector("dialog[open],.modal.show")&&!controller?.editing()){
+      autoTried=true;
+      guardNote=requestSpeed();
+      controller?.note(guardNote);
+    }
+  }
+  function networkReport(){
+    if(!networkWorld)return "Откройте веб-трансляцию МТС.";
+    if(!networkNow)return "Активный видеопоток пока не обнаружен. Подключение выполняет МТС.";
+    const n=networkNow;
+    const rows=[
+      n.width&&n.height?"Видео: "+n.width+" × "+n.height:"Размер кадра пока неизвестен",
+      "Пинг МТС: "+(n.ping===null?"нет данных":n.ping+" мс"),
+      "FPS удалённого ПК: "+(n.remoteFPS===null?"нет данных":n.remoteFPS),
+      "Кадры браузера/с: "+(n.fps===null?"ожидание замера":Math.round(n.fps)),
+      "Пропуски кадров: "+(n.dropRate===null?"нет данных":Math.round(n.dropRate*100)+"%"),
+      "Разброс пинга: "+(n.swing===null?"ожидание замера":n.swing+" мс"),
+      "Интервалы без новых кадров (около 2 с): "+n.stalls,
+      n.stalled?"В последнем интервале новые кадры не обнаружены.":
+        n.bad?"Несколько интервалов с пропусками кадров.":"Последний замер: "+(n.fps===null?"недостаточно данных":n.fps>0?"кадры поступают":"новые кадры не обнаружены"),
+      autoGuard?(autoTried?guardNote:"Автостабилизация ждёт нескольких проблемных замеров."):"Автостабилизация выключена."
+    ];
+    return rows.join("\n");
+  }
+  window.fogNetworkReport=networkReport;
+  window.fogNetworkSpeed=()=>{setGuard(false);return requestSpeed();};
+  if(networkWorld){
+    const startNetwork=()=>{if(networkTimer===null){networkTimer=setInterval(sampleNetwork,2000);sampleNetwork();}};
+    const stopNetwork=()=>{if(networkTimer!==null){clearInterval(networkTimer);networkTimer=null;}meter.breakWindow();networkNow=null;notifyAwake(false,true);};
+    document.addEventListener("visibilitychange",()=>{
+      if(document.hidden){meter.breakWindow();networkNow=null;notifyAwake(false,true);}
+      else{meter.breakWindow();sampleNetwork();}
+    });
+    for(const event of ["playing","pause","ended","emptied"])document.addEventListener(event,e=>{
+      if(e.target===streamVideo()){
+        if(!streamActive(e.target)){meter.breakWindow();networkNow=null;notifyAwake(false);}
+        else notifyAwake(true);
+      }
+    },true);
+    window.addEventListener("pagehide",stopNetwork);
+    window.addEventListener("pageshow",e=>{if(e.persisted)startNetwork();});
+    startNetwork();
+  }
   // Compact original layout: grouped D-pad and face buttons, a clear
   // center, and sizes proportional to the actual usable (safe) rectangle.
   function compactUnit(w,h,wide,scale){
@@ -383,10 +528,13 @@
     }
     const meta=()=>({ctrlKey:held.has("ControlLeft"),altKey:held.has("AltLeft"),shiftKey:held.has("ShiftLeft")});
     const gp=Array(21).fill(0);
-    let linked=false,padState="off";
+    let linked=false,padState="off",lastPadPayload=null;
     const sendPad=data=>document.dispatchEvent(new InputEvent("fogpad-input",{data}));
     function sendValues(){
-      if(linked)sendPad(JSON.stringify(gp));
+      if(linked){
+        const payload=JSON.stringify(gp);
+        if(payload!==lastPadPayload){lastPadPayload=payload;sendPad(payload);}
+      }
       if(local && linked){
         const pad=Array.from(navigator.getGamepads?.()||[]).find(p=>p?.id.startsWith("Fog Test Touch"));
         if(!pad)return;
@@ -407,7 +555,7 @@
     }
     function syncPad(enabled){
       if(enabled===linked)return;
-      gp.fill(0);linked=enabled;
+      gp.fill(0);linked=enabled;lastPadPayload=null;
       padState=enabled?"pending":"off";
       sendPad(enabled?"on":"off");
       if(enabled){
@@ -816,6 +964,22 @@
       }else{
         const s=siteStats();
         const header=document.createElement("h4");header.textContent=s||"Статистика МТС появится при трансляции";body.append(header);
+        if(networkWorld){
+          const diagnostic=paragraph(networkReport());
+          diagnostic.style.whiteSpace="pre-line";
+          button(body,"Обновить показатели",()=>{diagnostic.textContent=networkReport();});
+        }
+        if(comp){
+          const protection=button(body,"",()=>{
+            setGuard(!autoGuard);reflectGuard();
+          });
+          const reflectGuard=()=>{
+            protection.textContent="Автостабилизация · "+(autoGuard?"Вкл":"Выкл");
+            protection.setAttribute("aria-pressed",String(autoGuard));
+          };
+          reflectGuard();
+          paragraph("При нескольких последовательных проблемных замерах включит «Скорость» один раз, если настройка доступна. Без обновления страницы. Действует до закрытия страницы.");
+        }
         switcher("Пинг и FPS","showStats");
         if(comp){
           switcher("Заполнить экран (геймпад)","fill");
@@ -832,6 +996,7 @@
             if(!el.isConnected||getComputedStyle(el).pointerEvents==="none"||el.getAttribute("aria-disabled")==="true"){
               info.textContent="Настройка временно недоступна на сайте.";return;
             }
+            setGuard(false);
             el.click();
             actions.querySelectorAll("button[data-video]").forEach(v=>v.setAttribute("aria-pressed",
               document.getElementById(v.dataset.video+"-button")?.classList.contains("settings_buttons_active")===true));
@@ -913,7 +1078,8 @@
       if(!target.isConnected){stop();return;}
       const text=local?(virtual?"Тест":(target.dataset.key || "Тест")):(siteStats()||
         (target.tagName==="VIDEO"?(target.paused?"Пауза":target.videoWidth+"×"+target.videoHeight):"Canvas"));
-      if(status.textContent!==text)status.textContent=text;
+      const display=networkNow?.stalled&&!local?text+" · Нет кадров":text;
+      if(status.textContent!==display)status.textContent=display;
       if(virtual && linked && !local){
         const title=padState==="polled"?"Геймпад ✓":"Геймпад";
         if($("#virtual").textContent!==title)$("#virtual").textContent=title;

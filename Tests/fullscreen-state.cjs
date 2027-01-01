@@ -6,7 +6,7 @@ function page(url){
   const el=tag=>({tag,style:{},setAttribute(){},addEventListener(){},remove(){styles.delete(this);meta.delete(this);}});
   const document={
     documentElement:{setAttribute(k){attributes.add(k)},removeAttribute(k){attributes.delete(k)}},
-    createElement:el,head:{append(e){(e.tag==="meta"?meta:styles).add(e)}},querySelector(){return null},addEventListener(){}
+    createElement:el,head:{append(e){(e.tag==="meta"?meta:styles).add(e)}},querySelector(){return null},querySelectorAll(){return []},addEventListener(){}
   };
   const window={addEventListener(){}};
   const context={window,document,location,localStorage:{getItem(){return null}},setInterval(){return 1},clearInterval(){},console};
