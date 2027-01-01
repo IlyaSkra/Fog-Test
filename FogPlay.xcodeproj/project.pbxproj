@@ -55,7 +55,7 @@
     A00000000000000000000007 = {
       isa = PBXFrameworksBuildPhase;
       buildActionMask = 2147483647;
-      files = (C00000000000000000000007,C00000000000000000000008,C00000000000000000000009,);
+      files = (C00000000000000000000007,C00000000000000000000008,C00000000000000000000009,C0000000000000000000000A,);
       runOnlyForDeploymentPostprocessing = 0;
     };
     A00000000000000000000008 = {
@@ -75,6 +75,8 @@
     B00000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT;};
     B00000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT;};
     B00000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT;};
+    B0000000000000000000000A = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/GameController.framework; sourceTree = SDKROOT;};
+    C0000000000000000000000A = {isa = PBXBuildFile; fileRef = B0000000000000000000000A;};
     C00000000000000000000001 = {isa = PBXBuildFile; fileRef = B00000000000000000000001;};
     C00000000000000000000003 = {isa = PBXBuildFile; fileRef = B00000000000000000000003;};
     C00000000000000000000004 = {isa = PBXBuildFile; fileRef = B00000000000000000000004;};

@@ -1,5 +1,9 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#if __has_include(<GameController/GameController.h>)
+#import <GameController/GameController.h>
+#define FOG_GAMECONTROLLER 1
+#endif
 
 static NSURL *resource(NSString *name, NSString *extension) {
     return [[NSBundle mainBundle] URLForResource:name withExtension:extension subdirectory:@"Web"];
@@ -12,6 +16,7 @@ static NSString *script(NSString *name) {
 
 // The bridge has a single fixed preferences key. No URL, web requests or input history.
 static BOOL streamURL(NSURL *url);
+static BOOL computerPage(NSURL *url);
 @interface PadPreferences : NSObject <WKScriptMessageHandlerWithReply>
 @end
 @implementation PadPreferences
@@ -58,6 +63,16 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
 @property (nonatomic) BOOL ownsIdleTimer;
 @property (nonatomic) BOOL safeInsetsSent;
 @property (nonatomic) UIEdgeInsets lastSafeInsets;
+#if FOG_GAMECONTROLLER
+@property (nonatomic, strong) NSTimer *hardwareTimer;
+@property (nonatomic, copy) NSString *lastHardwarePacket;
+@property (nonatomic) NSTimeInterval lastHardwareSend;
+@property (nonatomic) BOOL hardwarePending;
+@property (nonatomic) BOOL hardwareObserving;
+@property (nonatomic) NSUInteger hardwareEpoch;
+- (void)hardwareChanged:(NSNotification *)note;
+- (void)stopHardwareTimer;
+#endif
 - (void)updateStreamAwake:(BOOL)active;
 - (void)installBrowser:(WKWebView *)web;
 - (void)toggleGameScreen;
@@ -175,6 +190,88 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
     [self.browser evaluateJavaScript:@"window.fogSetImmersive?.(false)"
        inFrame:nil inContentWorld:[self screenWorld] completionHandler:nil];
 }
+#if FOG_GAMECONTROLLER
+- (BOOL)hardwareEligible {
+    NSURL *url = self.browser.URL;
+    return computerPage(url) || (url.isFileURL && [url.path isEqualToString:resource(@"test", @"html").path]);
+}
+- (GCExtendedGamepad *)hardwareProfile {
+    for (GCController *controller in GCController.controllers) {
+        if (controller.extendedGamepad) return controller.extendedGamepad;
+    }
+    return nil;
+}
+- (void)stopHardwareTimer {
+    [self.hardwareTimer invalidate];self.hardwareTimer = nil;
+    self.hardwareEpoch++;
+    self.hardwarePending = NO;
+    if (self.lastHardwarePacket) {
+        [_browser evaluateJavaScript:@"window.fogPhysicalFrame?.(null)" inFrame:nil
+            inContentWorld:[WKContentWorld pageWorld] completionHandler:nil];
+    }
+    self.lastHardwarePacket = nil;
+}
+- (void)sendHardwareFrame {
+    if (self.navigationController.topViewController != self || !self.viewIfLoaded.window ||
+        [UIApplication sharedApplication].applicationState != UIApplicationStateActive || ![self hardwareEligible]) {
+        [self stopHardwareTimer];return;
+    }
+    GCExtendedGamepad *p = [self hardwareProfile];
+    if (!p) { [self stopHardwareTimer];return; }
+    if (self.hardwarePending) return;
+    // Gamepad standard mapping: 4 axes, 17 buttons; Apple Y is inverted.
+    // Quantize only slightly to avoid flooding IPC with analog noise.
+    NSString *packet = [NSString stringWithFormat:
+        @"[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f]",
+        (double)p.leftThumbstick.xAxis.value, -(double)p.leftThumbstick.yAxis.value,
+        (double)p.rightThumbstick.xAxis.value, -(double)p.rightThumbstick.yAxis.value,
+        (double)p.buttonA.value,(double)p.buttonB.value,(double)p.buttonX.value,(double)p.buttonY.value,
+        (double)p.leftShoulder.value,(double)p.rightShoulder.value,(double)p.leftTrigger.value,(double)p.rightTrigger.value,
+        (double)p.buttonOptions.value,(double)p.buttonMenu.value,(double)p.leftThumbstickButton.value,(double)p.rightThumbstickButton.value,
+        (double)p.dpad.up.value,(double)p.dpad.down.value,(double)p.dpad.left.value,(double)p.dpad.right.value,(double)p.buttonHome.value];
+    NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
+    if ([packet isEqualToString:self.lastHardwarePacket] && now-self.lastHardwareSend < .5) return;
+    self.lastHardwarePacket = packet;self.lastHardwareSend = now;
+    self.hardwarePending = YES;
+    NSUInteger epoch = self.hardwareEpoch;
+    NSString *js = [NSString stringWithFormat:@"window.fogPhysicalFrame?.(%@)",packet];
+    __weak FogScreenController *weakSelf = self;
+    [self.browser evaluateJavaScript:js inFrame:nil inContentWorld:[WKContentWorld pageWorld] completionHandler:^(id value, NSError *error) {
+        FogScreenController *owner = weakSelf;
+        if (owner && owner.hardwareEpoch == epoch) owner.hardwarePending = NO;
+    }];
+}
+- (void)hardwareChanged:(NSNotification *)note {
+    if (!self.hardwareObserving || self.navigationController.topViewController != self ||
+        !self.viewIfLoaded.window || [UIApplication sharedApplication].applicationState != UIApplicationStateActive ||
+        ![self hardwareEligible] || ![self hardwareProfile]) {
+        [self stopHardwareTimer];return;
+    }
+    if (!self.hardwareTimer) {
+        __weak FogScreenController *weakSelf = self;
+        self.hardwareTimer = [NSTimer timerWithTimeInterval:1.0/60.0 repeats:YES block:^(NSTimer *timer) {
+            FogScreenController *owner = weakSelf;
+            if (owner) [owner sendHardwareFrame];
+            else [timer invalidate];
+        }];
+        [[NSRunLoop mainRunLoop] addTimer:self.hardwareTimer forMode:NSRunLoopCommonModes];
+    }
+    [self sendHardwareFrame];
+}
+- (void)hardwareResign:(NSNotification *)note { [self stopHardwareTimer]; }
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (!self.hardwareObserving) {
+        self.hardwareObserving = YES;
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center addObserver:self selector:@selector(hardwareChanged:) name:GCControllerDidConnectNotification object:nil];
+        [center addObserver:self selector:@selector(hardwareChanged:) name:GCControllerDidDisconnectNotification object:nil];
+        [center addObserver:self selector:@selector(hardwareChanged:) name:UIApplicationDidBecomeActiveNotification object:nil];
+        [center addObserver:self selector:@selector(hardwareResign:) name:UIApplicationWillResignActiveNotification object:nil];
+    }
+    [self hardwareChanged:nil];
+}
+#endif
 - (void)updateStreamAwake:(BOOL)active {
     UIApplication *app = [UIApplication sharedApplication];
     if (active && self.navigationController.topViewController == self &&
@@ -188,6 +285,17 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
 }
 - (void)viewWillDisappear:(BOOL)animated {
     [self updateStreamAwake:NO];
+#if FOG_GAMECONTROLLER
+    [self stopHardwareTimer];
+    if (self.hardwareObserving) {
+        self.hardwareObserving = NO;
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center removeObserver:self name:GCControllerDidConnectNotification object:nil];
+        [center removeObserver:self name:GCControllerDidDisconnectNotification object:nil];
+        [center removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];
+        [center removeObserver:self name:UIApplicationWillResignActiveNotification object:nil];
+    }
+#endif
     [self exitGameScreen];
     [super viewWillDisappear:animated];
 }
@@ -218,6 +326,9 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
 @interface TestController : FogScreenController
 @end
 @implementation TestController
+#if FOG_GAMECONTROLLER
+- (BOOL)hardwareEligible { return YES; }
+#endif
 - (void)loadView {
     self.edgesForExtendedLayout = 0;
     self.navigationItem.title = @"Проверка iPhone";
@@ -575,6 +686,9 @@ static NSURL *pastedURL(NSString *value) {
 }
 
 - (void)webView:(WKWebView *)web didStartProvisionalNavigation:(WKNavigation *)navigation {
+#if FOG_GAMECONTROLLER
+    [self stopHardwareTimer];
+#endif
     [self updateStreamAwake:NO];
     [self exitGameScreen];
     self.navigationItem.title = @"Загрузка…";
@@ -582,6 +696,9 @@ static NSURL *pastedURL(NSString *value) {
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
     web.allowsBackForwardNavigationGestures = !self.gameScreen && !self.standalone && !computerPage(web.URL);
     self.navigationItem.title = web.URL.host;
+#if FOG_GAMECONTROLLER
+    [self hardwareChanged:nil];
+#endif
 }
 - (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     if (error.code == -1009) self.navigationItem.title = @"Нет сети";
@@ -593,6 +710,9 @@ static NSURL *pastedURL(NSString *value) {
     [self webView:web didFailNavigation:navigation withError:error];
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)web {
+#if FOG_GAMECONTROLLER
+    [self stopHardwareTimer];
+#endif
     [self updateStreamAwake:NO];
     [self exitGameScreen];
     self.navigationItem.title = @"Видео → Обновить";

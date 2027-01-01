@@ -83,7 +83,7 @@
       el.addEventListener(name,e=>e.stopPropagation());
   };
   let refreshLauncher=()=>{};
-  let direct=comp,virtual=false;
+  let direct=comp,virtual=false,physical=false;
   const gpButtons=["A","B","X","Y","LB","RB","LT","RT","View","Menu","L3","R3","↑","↓","←","→","Home"];
   const gpKeys=gpButtons.map((_,i)=>"Pad"+i);
   const gpGroup=[["Стики",["LS","RS"]],["Кнопки",gpKeys.slice(0,12)],["Крестовина и центр",gpKeys.slice(12)]];
@@ -116,13 +116,13 @@
     pointer:["Мышь","Up Down Mouse0 Mouse2 Enter"]
   };
   const fresh=name=>({keys:presets[name][1].split(" "),scale:100,opacity:name==="pad"?58:72,sense:100,dead:17,wide:{},tall:{}});
-  const defaults=()=>({layoutRevision:2,current:"classic",showStats:true,tap:true,fill:false,profiles:Object.fromEntries(Object.keys(presets).map(n=>[n,fresh(n)]))});
+  const defaults=()=>({layoutRevision:2,current:"classic",showStats:true,showTimer:true,autoPhysical:true,tap:true,fill:false,profiles:Object.fromEntries(Object.keys(presets).map(n=>[n,fresh(n)]))});
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
   function parse(raw){
     const prefs=defaults();
     const obj=JSON.parse(raw||"{}");
     if(Object.hasOwn(presets,obj?.current) && !["pad","pointer"].includes(obj.current))prefs.current=obj.current;
-    for(const k of ["tap","showStats","fill"])if(typeof obj?.[k]==="boolean")prefs[k]=obj[k];
+    for(const k of ["tap","showStats","showTimer","autoPhysical","fill"])if(typeof obj?.[k]==="boolean")prefs[k]=obj[k];
     for(const name of Object.keys(presets)){
       const incoming=obj?.profiles?.[name],p=prefs.profiles[name];
       if(!incoming)continue;
@@ -380,9 +380,29 @@
     }
     networkView?.();
   }
+  let sessionTiming=null,sessionTimingAt=-Infinity;
+  document.addEventListener("fog-session-timing",e=>{
+    if(!comp||typeof e.data!=="string"||e.data.length>100)return;
+    try{
+      const data=JSON.parse(e.data);
+      sessionTiming=data&&Number.isInteger(data.remaining)&&Number.isInteger(data.total)&&
+        data.remaining>=0&&data.total>0&&data.remaining<=data.total?data:null;
+      sessionTimingAt=performance.now();
+    }catch{}
+  });
+  function sessionRemaining(){
+    return sessionTiming&&performance.now()-sessionTimingAt<4500?sessionTiming.remaining:null;
+  }
+  function formatSession(seconds){
+    if(seconds===null)return "";
+    const hours=Math.floor(seconds/3600),mins=Math.floor(seconds/60)%60,secs=seconds%60;
+    return (hours?hours+":"+String(mins).padStart(2,"0"):String(mins))+":"+String(secs).padStart(2,"0");
+  }
   function networkReport(){
     if(!networkWorld)return "Откройте веб-трансляцию МТС.";
     const n=networkNow,peer=currentRTC(),rows=[statusLabels[connectionStatus]];
+    const remain=sessionRemaining();
+    if(comp)rows.push("Оплаченное время по МТС: "+(remain===null?"нет актуальных данных":formatSession(remain))+" (возможно автопродление).");
     const metric=(x,suffix,digits=0)=>Number.isFinite(x)?x.toFixed(digits)+suffix:"нет данных";
     if(n){
       rows.push(n.width&&n.height?"Видео: "+n.width+" × "+n.height:"Размер кадра пока неизвестен",
@@ -417,7 +437,7 @@
     },true);
     window.addEventListener("offline",onNetworkLoss);
     window.addEventListener("online",onNetworkReturn);
-    window.addEventListener("pagehide",stopNetwork);
+    window.addEventListener("pagehide",()=>{stopNetwork();sessionTiming=null;});
     window.addEventListener("pageshow",e=>{if(e.persisted)startNetwork();});
     startNetwork();
   }
@@ -494,6 +514,12 @@
     .bar #menuToggle{height:40px;min-width:40px;background:#0a1429bd}
     .bar #menuToggle[aria-expanded=true]{background:var(--mint);color:#082622}
     .bar.collapsed>:not(#menuToggle):not(output){display:none}
+    #sessionTime{font-size:11px;color:#dcf7dd;font-variant-numeric:tabular-nums}
+    #sessionTime.warning{color:#ffd39d}
+    .bar #sessionTime:not([hidden]){display:flex}
+    :host(.physical){pointer-events:none}
+    :host(.physical) :is(.bar,.shade,.edit,.extra){pointer-events:auto}
+    :host(.physical) #surface,:host(.physical) #track,:host(.physical) #cursor{display:none}
     .bar.collapsed output{height:27px;background:#06111d8c;border:0;padding:0 8px;font-size:11px}
     :host(.immersive) .bar{max-width:calc(100% - var(--safe-left) - var(--safe-right) - 100px)}
     .modes{background:#0b1528e8;padding:3px;gap:1px;border-radius:16px;border:1px solid #ffffff38}
@@ -595,10 +621,10 @@
     <div id="surface"></div>
     <div class="bar collapsed">
       <button id="menuToggle" aria-expanded="false" aria-label="Меню пульта">Пульт ▾</button>
-      <div class="modes"><button id="direct">Мышь</button><button id="game">Игра</button><button id="virtual">Геймпад</button></div>
+      <div class="modes"><button id="direct">Мышь</button><button id="game">Игра</button><button id="virtual">Геймпад</button><button id="physical">Внешний</button></div>
       <button data-key="Escape">Esc</button><button id="more" aria-expanded="false">Ещё</button>
       <button id="setup" aria-label="Настроить"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.5"><path d="M1 4h3m4 0h7M1 12h7m4 0h3"/><circle cx="6" cy="4" r="2"/><circle cx="10" cy="12" r="2"/></svg><span>Настроить</span></button>
-      <button id="sound">Звук</button><output></output><button aria-label="Свернуть пульт" id="exit">✕</button>
+      <button id="sound">Звук</button><output></output><output id="sessionTime" hidden aria-label="Оставшееся время МТС"></output><button aria-label="Свернуть пульт" id="exit">✕</button>
     </div>
     <div class="extra" hidden></div>
     <div class="shade" hidden>
@@ -614,12 +640,32 @@
     const surface=$("#surface"),cursor=$("#cursor"),status=$("output"),panel=$(".shade"),body=$(".body");
     const feedback=$("#feedback"),liveAxes=feedback.querySelectorAll("span"),liveButtons=feedback.querySelector("b");
     const pointers=new Map(),held=new Set(),owners=new Map();
-    const profileName=()=>virtual?"pad":direct?"pointer":prefs.current;
+    const profileName=()=>virtual||physical?"pad":direct?"pointer":prefs.current;
     const profile=()=>prefs.profiles[profileName()];
     const orientation=()=>innerWidth>innerHeight?"wide":"tall";
     const positions=()=>profile()[orientation()];
     let x,y,buttons=0,stopped=false,noticeTimer,camTimer,prevTime,selected,drag,drawer,draft;
     let moving=false,tab=0,rx=0,ry=0,bounds,menuOpen=false;
+    let hardwareStatus="none",hardwareLinked=false,autoReturn=false;
+    const hardwareAvailable=()=>hardwareStatus!=="none"&&hardwareStatus!=="bridge-error";
+    const hardwareMessage=()=>hardwareStatus==="none"?"Подключите контроллер в iOS и нажмите на нём кнопку.":
+      hardwareStatus==="bridge-error"?"WebKit не принял аппаратный ввод.":"Контроллер обнаружен. Проверьте реакцию игры.";
+    function syncHardware(on){
+      if(hardwareLinked===on)return;
+      hardwareLinked=on;
+      document.dispatchEvent(new InputEvent("foghardware-control",{data:on?"on":"off"}));
+    }
+    function hardwareReply(e){
+      if(!["none","native","bridge","bridge-active","bridge-polled","bridge-error"].includes(e.data))return;
+      const before=hardwareStatus;hardwareStatus=e.data;
+      if(before==="none"&&hardwareAvailable()&&virtual&&!physical&&!draft&&prefs.autoPhysical){
+        autoReturn=true;mode(false,false,true);note("Внешний контроллер обнаружен");
+      }else if(physical&&autoReturn&&before!=="none"&&!hardwareAvailable()&&!draft){
+        autoReturn=false;mode(false,true,false);note("Контроллер отключён: возвращён сенсорный геймпад");
+      }
+    }
+    document.addEventListener("foghardware-status",hardwareReply);
+    $("#physical").hidden=!comp&&!local;
     const menu=on=>{
       menuOpen=on;
       $(".bar").classList.toggle("collapsed",!on);
@@ -631,7 +677,7 @@
     const applyFill=()=> {
       // Cropping is a gamepad-only display option. Keep direct mouse mapping
       // on the uncropped image and never alter site or rental state.
-      if(comp && prefs.fill && virtual && !draft)document.documentElement.setAttribute("data-fog-fill","");
+      if(comp && prefs.fill && (virtual||physical) && !draft)document.documentElement.setAttribute("data-fog-fill","");
       else document.documentElement.removeAttribute("data-fog-fill");
       bounds=null;
     };
@@ -856,7 +902,8 @@
       const p=profile(),pos=positions(),wide=orientation()==="wide";
       const w=surface.clientWidth,h=surface.clientHeight;
       if(!w||!h)return;
-      if(virtual){drawGamepad(p,pos,w,h,wide);return;}
+      if(physical&&!moving)return;
+      if(virtual||physical){drawGamepad(p,pos,w,h,wide);return;}
       const unit=clamp(Math.min(wide?h/5.6:w/7.9,wide?w/12:h/9)*p.scale/100,36,wide?72:54);
       const step=unit+5,used=[];
       const defaults={
@@ -913,15 +960,20 @@
     function redraw(){
       releaseAll();closeExtra();
       host.classList.toggle("virtual",virtual);
+      host.classList.toggle("physical",physical&&!moving);
       host.classList.toggle("immersive",document.documentElement.hasAttribute("data-fog-immersive"));
-      if(!draft)syncPad(virtual);
+      if(!draft){
+        if(physical){syncPad(false);syncHardware(true);}
+        else{syncHardware(false);syncPad(virtual);}
+      }
       applyFill();
       $("#virtual").textContent=virtual&&linked&&padState==="polled"&&!local?"Геймпад ✓":"Геймпад";
       if(local&&virtual)status.textContent="Тест";
       $("#virtual").setAttribute("aria-pressed",String(virtual));
       $("#direct").setAttribute("aria-pressed",String(direct));
-      $("#game").setAttribute("aria-pressed",String(!direct&&!virtual));
-      feedback.hidden=!local||!linked||moving||!panel.hidden||padState!=="polled";
+      $("#game").setAttribute("aria-pressed",String(!direct&&!virtual&&!physical));
+      $("#physical").setAttribute("aria-pressed",String(physical));
+      feedback.hidden=!local||moving||!panel.hidden||(!(linked&&padState==="polled")&&!(physical&&hardwareAvailable()));
       if(local)document.body.classList.toggle("pad-feedback",!feedback.hidden);
       $("#cursor").hidden=moving||!panel.hidden;
       $(".bar").hidden=moving||!panel.hidden;
@@ -930,18 +982,20 @@
       host.classList.toggle("moving",moving);
       drawKeys();
     }
-    function mode(useDirect,usePad=false){
-      virtual=usePad;
+    function mode(useDirect,usePad=false,usePhysical=false){
+      physical=usePhysical;virtual=usePad;
       direct=useDirect;
       menu(false);
       redraw();
+      if(physical){note(hardwareMessage());return;}
       if(virtual){
         if(padState!=="pending"&&padState!=="error")note("Геймпад · два аналоговых стика");
         return;
       }
       note(direct?"Коснитесь нужного места для клика":presets[profileName()][0]+" · ведите пальцем для обзора");
     }
-    $("#virtual").onclick=()=>mode(false,true);
+    $("#virtual").onclick=()=>{autoReturn=false;mode(false,true);};
+    $("#physical").onclick=()=>{autoReturn=true;mode(false,false,true);};
     $("#direct").onclick=()=>mode(true);
     $("#game").onclick=()=>mode(false);
     $("#more").onclick=()=>{
@@ -1048,7 +1102,7 @@
         const grid=document.createElement("div");grid.className="profiles";body.append(grid);
         for(const n of ["pad","classic","twin","fps","car","light","pointer"]){
           const b=button(grid,presets[n][0],()=>{
-            direct=n==="pointer";virtual=n==="pad";
+            physical=false;direct=n==="pointer";virtual=n==="pad";
             if(!direct&&!virtual)prefs.current=n;
             selectTab(0);drawKeys();
           });
@@ -1079,6 +1133,7 @@
         slider("Видимость","opacity",25,100,1);
         if(!direct)slider("Обзор","sense",25,250,5);
         slider("Мёртвая зона","dead",5,40,1);
+        if(comp||local)switcher("Автоскрытие при подключении геймпада","autoPhysical");
         if(!direct&&!virtual)switcher("Касание для ЛКМ","tap");
         paragraph("В «Расставить» выберите отдельную кнопку и меняйте её размер с помощью − и +. Положение для каждой ориентации своё.");
       }else{
@@ -1149,6 +1204,7 @@
           paragraph("При нескольких последовательных проблемных замерах включит «Скорость» один раз, если настройка доступна. Без обновления страницы. Действует до закрытия страницы.");
         }
         switcher("Пинг и FPS","showStats");
+        if(comp){switcher("Таймер МТС","showTimer");paragraph("Время берётся из обновлений МТС. Возможна автоматическая оплата следующего периода.");}
         if(comp){
           switcher("Заполнить экран (геймпад)","fill");
           paragraph("В полноэкранном режиме заполнение убирает боковые полосы ценой обрезки краёв кадра. Для мыши используется полный кадр.");
@@ -1195,7 +1251,8 @@
     }
     ["Схема","Кнопки","Отклик","Видео"].forEach((t,i)=>button($(".panel nav"),t,()=>selectTab(i)));
     function settings(){
-      if(!draft)draft={prefs:JSON.stringify(prefs),direct,virtual};
+      if(!draft)draft={prefs:JSON.stringify(prefs),direct,virtual,physical};
+      if(physical)syncHardware(false);
       $("#notice").hidden=true;
       moving=false;panel.hidden=false;selected=null;redraw();selectTab(tab);
     }
@@ -1203,7 +1260,7 @@
       if(!draft)return;
       networkView=null;
       if(save)persist();
-      else{prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;}
+      else{prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;physical=draft.physical;}
       menu(false);
       draft=null;selected=null;moving=false;panel.hidden=true;redraw();
       if(save && (!virtual || !["pending","error"].includes(padState)))note(presets[profileName()][0]+" · сохранено");
@@ -1249,8 +1306,26 @@
         (target.tagName==="VIDEO"?(target.paused?"Пауза":target.videoWidth+"×"+target.videoHeight):"Canvas"));
       const shortStatus={offline:"Нет сети",disconnected:"Связь прервана",failed:"Обрыв RTC",stall:"Нет кадров",poor:"Пропуски",paused:"Пауза"};
       const issue=!local&&networkWorld?shortStatus[connectionStatus]:null;
-      const display=issue?text+" · "+issue:text;
+      const display=(issue?text+" · "+issue:text)+(physical?(hardwareAvailable()?" · Внешний":" · Нет геймпада"):"");
       if(status.textContent!==display)status.textContent=display;
+      const time=$("#sessionTime"),remaining=sessionRemaining();
+      time.hidden=!prefs.showTimer||remaining===null;
+      if(remaining!==null){
+        const label="МТС "+formatSession(remaining);
+        if(time.textContent!==label)time.textContent=label;
+        time.classList.toggle("warning",remaining<=120);
+      }
+      if(local&&physical&&!draft&&!moving){
+        const actual=Array.from(navigator.getGamepads?.()||[]).find(p=>p?.connected&&!p.id.startsWith("Fog Test Touch"));
+        feedback.hidden=!actual;
+        document.body.classList.toggle("pad-feedback",!feedback.hidden);
+        if(actual){
+          liveAxes.forEach((v,i)=>{v.textContent=(i?"RS ":"LS ")+Array.from(actual.axes).slice(i*2,i*2+2).map(x=>Math.round(x*100)).join(" / ");});
+          liveButtons.textContent=Array.from(actual.buttons).flatMap((b,i)=>b.pressed||b.value>.05?[gpButtons[i]||"Кн. "+i]:[]).join(" · ")||"Нажмите кнопку";
+          const out=document.getElementById("input");
+          if(out)out.textContent=liveButtons.textContent;
+        }
+      }
       if(virtual && linked && !local){
         const title=padState==="polled"?"Геймпад ✓":"Геймпад";
         if($("#virtual").textContent!==title)$("#virtual").textContent=title;
@@ -1261,8 +1336,8 @@
     function stop(){
       if(stopped)return;
       stopped=true;networkView=null;
-      releaseAll();syncPad(false);document.documentElement.removeAttribute("data-fog-fill");clearInterval(timer);clearTimeout(noticeTimer);
-      if(draft){prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;}
+      releaseAll();syncPad(false);syncHardware(false);document.removeEventListener("foghardware-status",hardwareReply);document.documentElement.removeAttribute("data-fog-fill");clearInterval(timer);clearTimeout(noticeTimer);
+      if(draft){prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;physical=draft.physical;}
       controller=null;
       window.removeEventListener("blur",releaseAll);
       window.removeEventListener("resize",center);
@@ -1285,7 +1360,8 @@
     document.addEventListener("webkitfullscreenchange",mount);
     window.fogStopPad=stop;
     controller={editing:()=>!!draft,redraw,note,layout:center};
-    point();mode(direct,virtual);
+    point();mode(direct,virtual,physical);
+    if(comp||local)document.dispatchEvent(new InputEvent("foghardware-query",{data:"status"}));
     refreshLauncher();stats();
     return "on";
   }

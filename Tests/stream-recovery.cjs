@@ -1,7 +1,7 @@
 // Mock WebRTC reports and actual isolated-world recovery logic. No live service.
 const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
 const probe=fs.readFileSync("App/Web/network.js","utf8");
-const delta=vm.runInNewContext(probe.slice(probe.indexOf("  const n="),probe.indexOf("  let previous="))+";videoStatsDelta");
+const delta=vm.runInNewContext(probe.slice(probe.indexOf("  const n="),probe.indexOf("  // Subscribe to the player's own timing updates."))+";videoStatsDelta");
 const make=(ts,bytes,received,lost,jitter=.005,id="video")=>new Map([[id,{id,type:"inbound-rtp",kind:"video",timestamp:ts,bytesReceived:bytes,packetsReceived:received,packetsLost:lost,jitter,ip:"never share"}]]);
 let a=delta(new Map(),make(1000,100000,100,2));assert.equal(a.kbps,null);
 let b=delta(a.next,make(3000,350000,198,4));assert.equal(b.kbps,1000);assert.equal(b.loss,2);assert.equal(b.jitter,5);

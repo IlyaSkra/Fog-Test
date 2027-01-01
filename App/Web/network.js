@@ -25,10 +25,47 @@
     const jitter=[...next.values()].filter(v=>v.jitter!==null&&v.jitter>=0).map(v=>v.jitter*1000);
     return {next,kbps,loss,jitter:jitter.length?Math.max(...jitter):null};
   }
+  // Subscribe to the player's own timing updates. No extra API calls, no
+  // billing or session action, no payment or session identifiers.
+  let timingSubs=[],timingLast="",timingClosed=false;
+  function timingValue(data){
+    const parse=v=>typeof v==="number"?v:typeof v==="string"&&/^\d+$/.test(v)?Number(v):NaN;
+    const total=parse(data?.total),remaining=parse(data?.remaining);
+    if(!Number.isInteger(total)||total<=0||total>31536000||!Number.isInteger(remaining)||remaining>total)return null;
+    return {total,remaining:Math.max(0,remaining)};
+  }
+  function timingReport(payload,force=false){
+    const text=JSON.stringify(payload);
+    if(force||text!==timingLast){
+      timingLast=text;
+      document.dispatchEvent(new InputEvent("fog-session-timing",{data:text}));
+    }
+  }
+  function subscribeTiming(){
+    if(timingSubs.length||typeof event==="undefined"||typeof event.sub!=="function"||typeof TIMING_VALUE==="undefined")return;
+    timingSubs.push(event.sub(TIMING_VALUE,data=>{
+      if(!timingClosed&&!document.hidden)timingReport(timingValue(data));
+    }));
+    if(typeof CONNECTION_READY!=="undefined")timingSubs.push(event.sub(CONNECTION_READY,()=>{
+      timingClosed=false;timingLast="";
+    }));
+    const closed=()=>{timingClosed=true;timingReport(null,true);};
+    if(typeof CONNECTION_CLOSE!=="undefined")timingSubs.push(event.sub(CONNECTION_CLOSE,closed));
+    if(typeof CONNECTION_CLOSED!=="undefined")timingSubs.push(event.sub(CONNECTION_CLOSED,closed));
+  }
+  subscribeTiming();
+  window.addEventListener("load",subscribeTiming);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden){timingLast="";subscribeTiming();}});
+  window.addEventListener("pageshow",e=>{if(e.persisted){timingClosed=false;timingLast="";subscribeTiming();}});
+  window.addEventListener("pagehide",()=>{
+    for(const sub of timingSubs)try{sub?.unsub?.();}catch{}
+    timingSubs=[];timingReport(null,true);
+  });
   let previous=new Map(),connection=null,busy=false;
   const report=payload=>document.dispatchEvent(new InputEvent("fog-network-result",{data:JSON.stringify(payload)}));
   document.addEventListener("fog-network-probe",async e=>{
     if(e.data!=="sample"||busy||document.hidden)return;
+    subscribeTiming();
     busy=true;
     const payload={state:null,ice:null,kbps:null,loss:null,jitter:null};
     try{
