@@ -17,16 +17,17 @@ jobs:
           node --check App/Web/remote.js
           node Tests/fullscreen-state.cjs
           node Tests/stream-opening.cjs
+          node Tests/compact-layout.cjs
       - name: Build unsigned iPhone IPA
         run: bash tools/ipa-mac.sh
       - name: Validate IPA
         run: |
           python3 Tests/check_ipa.py build/FogPlay-unsigned.ipa
-          mv build/FogPlay-unsigned.ipa build/FogPlay-iOS-0.3.2-unsigned.ipa
-          shasum -a 256 build/FogPlay-iOS-0.3.2-unsigned.ipa
+          mv build/FogPlay-unsigned.ipa build/FogPlay-iOS-0.3.3-unsigned.ipa
+          shasum -a 256 build/FogPlay-iOS-0.3.3-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: Fog-Test-0.3.2-Beta-unsigned
-          path: build/FogPlay-iOS-0.3.2-unsigned.ipa
+          name: Fog-Test-0.3.3-Beta-unsigned
+          path: build/FogPlay-iOS-0.3.3-unsigned.ipa
           if-no-files-found: error
           retention-days: 1

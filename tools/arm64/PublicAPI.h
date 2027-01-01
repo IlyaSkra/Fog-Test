@@ -12,6 +12,8 @@ typedef struct CGSize {double width, height;} CGSize;
 typedef struct CGRect {CGPoint origin; CGSize size;} CGRect;
 #define CGRectZero ((CGRect){{0,0},{0,0}})
 typedef NSInteger WKNavigationActionPolicy;
+typedef NSInteger UIScrollViewContentInsetAdjustmentBehavior;
+#define MAX(a,b) ((a)>(b)?(a):(b))
 enum { WKNavigationActionPolicyCancel=0, WKNavigationActionPolicyAllow=1, UIScrollViewContentInsetAdjustmentNever=2 };
 @class NSString, NSData, NSURL, NSCharacterSet, NSDictionary, NSArray, NSError, NSURLResponse, WKUserContentController, WKScriptMessage;
 @protocol UIApplicationDelegate @end
@@ -288,6 +290,17 @@ static inline CGRect CGRectMake(double x,double y,double w,double h) {
     return (CGRect){{x,y},{w,h}};
 }
 static inline double CGRectGetMidX(CGRect r) { return r.origin.x+r.size.width/2; }
+static inline double CGRectGetMaxX(CGRect r) { return r.origin.x+r.size.width; }
+@interface NSString (FogSafeLayout)
++ (instancetype)stringWithFormat:(NSString *)format, ...;
+@end
+@interface UIFont : NSObject
++ (instancetype)systemFontOfSize:(double)size weight:(double)weight;
+@end
+#define UIFontWeightMedium 0.23
+@interface UILabel : UIView
+@property(strong) UIFont *font;
+@end
 @interface UIColor (FogScreen)
 + (UIColor *)whiteColor;
 + (UIColor *)colorWithWhite:(double)white alpha:(double)alpha;
@@ -304,6 +317,7 @@ static inline double CGRectGetMidX(CGRect r) { return r.origin.x+r.size.width/2;
 - (void)setNeedsLayout;
 @end
 @interface UIButton : UIView
+@property(readonly) UILabel *titleLabel;
 + (instancetype)buttonWithType:(NSInteger)type;
 - (void)setTitle:(NSString *)title forState:(NSUInteger)state;
 - (void)setTitleColor:(UIColor *)color forState:(NSUInteger)state;

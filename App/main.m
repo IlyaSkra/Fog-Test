@@ -53,6 +53,7 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
 @property (nonatomic) BOOL gameScreen;
 @property (nonatomic) BOOL savedWebSwipe;
 @property (nonatomic) BOOL savedPopSwipe;
+@property (nonatomic) UIScrollViewContentInsetAdjustmentBehavior savedInsetBehavior;
 @property (nonatomic) NSUInteger screenRequest;
 - (void)installBrowser:(WKWebView *)web;
 - (void)toggleGameScreen;
@@ -87,7 +88,9 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
     [container addSubview:web];
 
     UIButton *exit = [UIButton buttonWithType:UIButtonTypeSystem];
-    [exit setTitle:@"Выйти" forState:UIControlStateNormal];
+    [exit setTitle:@"×" forState:UIControlStateNormal];
+    exit.titleLabel.font = [UIFont systemFontOfSize:24 weight:UIFontWeightMedium];
+    // Keep the native escape control compact; it does not reserve a video row.
     [exit setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     exit.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
     exit.accessibilityLabel = @"Выйти из полноэкранного режима";
@@ -105,9 +108,15 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGRect bounds = self.view.bounds;
-    // Keep an actual 44-point target inside the safe area after rotation.
-    self.screenExit.frame = CGRectMake(CGRectGetMidX(bounds) - 38,
-        self.view.safeAreaInsets.top + 2, 76, 44);
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    // The full-size video may extend behind the notch; the controls must not.
+    self.screenExit.frame = CGRectMake(CGRectGetMaxX(bounds) - MAX(8, safe.right) - 44,
+        MAX(6, safe.top), 44, 44);
+    if (self.gameScreen) {
+        NSString *js = [NSString stringWithFormat:@"window.fogSetSafeInsets?.(%g,%g,%g,%g)",
+            (double)safe.top,(double)safe.right,(double)safe.bottom,(double)safe.left];
+        [self.browser evaluateJavaScript:js inFrame:nil inContentWorld:[self screenWorld] completionHandler:nil];
+    }
 }
 - (void)applyGameScreen:(BOOL)enabled {
     if (self.gameScreen == enabled) return;
@@ -115,6 +124,8 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
     if (enabled) {
         self.savedWebSwipe = self.browser.allowsBackForwardNavigationGestures;
         self.savedPopSwipe = navigation.interactivePopGestureRecognizer.enabled;
+        self.savedInsetBehavior = self.browser.scrollView.contentInsetAdjustmentBehavior;
+        self.browser.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
         self.browser.allowsBackForwardNavigationGestures = NO;
         navigation.interactivePopGestureRecognizer.enabled = NO;
     }
@@ -124,6 +135,7 @@ static void addPadStorage(WKWebViewConfiguration *config, WKContentWorld *world)
     [navigation setNavigationBarHidden:enabled animated:NO];
     if (!enabled) {
         self.browser.allowsBackForwardNavigationGestures = self.savedWebSwipe;
+        self.browser.scrollView.contentInsetAdjustmentBehavior = self.savedInsetBehavior;
         navigation.interactivePopGestureRecognizer.enabled = self.savedPopSwipe;
     }
     [self setNeedsStatusBarAppearanceUpdate];

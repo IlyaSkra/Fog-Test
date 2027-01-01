@@ -24,7 +24,11 @@ const wide={width:874,height:352};
     const errors=[];
     w.on("pageerror",err=>{errors.push(err.message);console.error(err.message);});
     w.setDefaultTimeout(4000);
-    const tap=selector=>w.locator(selector).tap();
+    const tap=async selector=>{
+      if(["#virtual","#direct","#game","#setup","#exit"].includes(selector)
+        && !await w.locator(selector).isVisible())await w.locator("#menuToggle").tap();
+      await w.locator(selector).tap();
+    };
     const tab=i=>tap(".panel nav button:nth-child("+i+")");
     const gp=k=>'[data-code="'+k+'"]';
     await w.route("**/*",route=>route.fulfill({contentType:"text/html",body:`
@@ -83,7 +87,9 @@ const wide={width:874,height:352};
     await w.evaluate(()=>input("down","LS",1,1,1));
     assert.deepEqual(await state(),neutral);
     await w.evaluate(()=>{
-      input("move","LS",1,0,-80);input("down","RS",2,22,0);
+      input("move","LS",1,0,-80);
+      const r=root().querySelector('[data-code="RS"]').getBoundingClientRect();
+      input("down","RS",2,r.width*.17,0);
       input("down","Pad0",3);input("down","Pad7",4);input("move","Pad7",4,0,57);
       input("down","Pad12",5);
     });

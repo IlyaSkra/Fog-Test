@@ -7,28 +7,67 @@
   const comp=location.origin==="https://fogplay.mts.ru" && /^\/comp\/?$/.test(location.pathname);
   // CSS fullscreen stays in the current document. Native UI provides the
   // explicit escape button; this never calls the WebKit Fullscreen API.
-  let immersiveStyle=null;
+  let immersiveStyle=null,viewportState=null;
+  function setViewportCover(on){
+    if(on && !viewportState){
+      const existing=document.querySelector('meta[name="viewport"]');
+      const meta=existing||document.createElement("meta");
+      const content=existing?.getAttribute("content")||"width=device-width,initial-scale=1";
+      viewportState={meta,original:existing?.getAttribute("content"),created:!existing};
+      meta.setAttribute("name","viewport");
+      meta.setAttribute("content",content.split(",").filter(v=>!/^\s*viewport-fit\s*=/i.test(v)).concat("viewport-fit=cover").join(","));
+      if(!existing)document.head.append(meta);
+    }else if(!on && viewportState){
+      const {meta,original,created}=viewportState;
+      if(created)meta.remove();
+      else if(original==null)meta.removeAttribute("content");
+      else meta.setAttribute("content",original);
+      viewportState=null;
+    }
+  }
+  window.fogSetSafeInsets=(top,right,bottom,left)=>{
+    const style=document.documentElement.style;
+    if(!style)return;
+    const values=[top,right,bottom,left];
+    let changed=false;
+    ["top","right","bottom","left"].forEach((side,i)=>{
+      const value=Number.isFinite(values[i])?Math.max(0,values[i])+"px":"0px";
+      const key="--fog-native-"+side;
+      if(style.getPropertyValue(key)!==value){style.setProperty(key,value);changed=true;}
+    });
+    if(changed)controller?.layout();
+  };
   window.fogSetImmersive=on=>{
     if(!on){
       document.documentElement.removeAttribute("data-fog-immersive");
       immersiveStyle?.remove();immersiveStyle=null;
+      if(comp||local)setViewportCover(false);
+      window.fogSetSafeInsets(0,0,0,0);
+      controller?.layout();
       return "off";
     }
     if(!local && !comp && !/(^|\.)remoteplay\.mts\.ru$/i.test(location.hostname))return "missing";
     if(!immersiveStyle){
       immersiveStyle=document.createElement("style");
       immersiveStyle.textContent=`
-        html[data-fog-immersive]{overscroll-behavior:none;--fog-immersive-offset:48px}
+        html[data-fog-immersive]{overscroll-behavior:none;--fog-immersive-offset:0px}
         html[data-fog-immersive] body{overscroll-behavior:none}
         html[data-fog-immersive] body[data-fog-web] #stream:not([hidden]),
         html[data-fog-immersive] body[data-fog-web] #canvas-mirror:not([hidden]){
           position:fixed!important;inset:0!important;width:100%!important;
-          height:100%!important;object-fit:contain!important
+          height:100%!important;max-width:none!important;max-height:none!important;
+          margin:0!important;transform:none!important;object-fit:contain!important
+        }
+        html[data-fog-immersive][data-fog-fill] body[data-fog-web] #stream:not([hidden]),
+        html[data-fog-immersive][data-fog-fill] body[data-fog-web] #canvas-mirror:not([hidden]){
+          object-fit:cover!important
         }
       `;
       document.head.append(immersiveStyle);
     }
+    if(comp||local)setViewportCover(true);
     document.documentElement.setAttribute("data-fog-immersive","");
+    controller?.layout();
     return "on";
   };
   window.addEventListener("pagehide",()=>window.fogSetImmersive(false));
@@ -76,14 +115,14 @@
     light:["Минимум","Move Mouse0 Space"],
     pointer:["Мышь","Up Down Mouse0 Mouse2 Enter"]
   };
-  const fresh=name=>({keys:presets[name][1].split(" "),scale:100,opacity:88,sense:100,dead:17,wide:{},tall:{}});
-  const defaults=()=>({current:"classic",showStats:true,tap:true,profiles:Object.fromEntries(Object.keys(presets).map(n=>[n,fresh(n)]))});
+  const fresh=name=>({keys:presets[name][1].split(" "),scale:100,opacity:name==="pad"?58:72,sense:100,dead:17,wide:{},tall:{}});
+  const defaults=()=>({layoutRevision:2,current:"classic",showStats:true,tap:true,fill:false,profiles:Object.fromEntries(Object.keys(presets).map(n=>[n,fresh(n)]))});
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
   function parse(raw){
     const prefs=defaults();
     const obj=JSON.parse(raw||"{}");
     if(Object.hasOwn(presets,obj?.current) && !["pad","pointer"].includes(obj.current))prefs.current=obj.current;
-    for(const k of ["tap","showStats"])if(typeof obj?.[k]==="boolean")prefs[k]=obj[k];
+    for(const k of ["tap","showStats","fill"])if(typeof obj?.[k]==="boolean")prefs[k]=obj[k];
     for(const name of Object.keys(presets)){
       const incoming=obj?.profiles?.[name],p=prefs.profiles[name];
       if(!incoming)continue;
@@ -91,6 +130,10 @@
       if(Array.isArray(incoming.keys))p.keys=[...new Set(incoming.keys.filter(k=>allowed.has(k)))].slice(0,20);
       for(const [key,min,max] of [["scale",70,135],["opacity",25,100],["sense",25,250],["dead",5,40]])
         if(Number.isFinite(incoming[key]))p[key]=clamp(incoming[key],min,max);
+      // Migrate only the previous untouched default opacity. Custom geometry survives.
+      if(obj.layoutRevision!==2 && incoming.opacity===88 && incoming.scale===100 &&
+        !Object.keys(incoming.wide||{}).length && !Object.keys(incoming.tall||{}).length)
+        p.opacity=fresh(name).opacity;
       for(const ori of ["wide","tall"])for(const k of allowed){
         const r=incoming[ori]?.[k];
         if(Array.isArray(r)&&r.length===3&&r.every(Number.isFinite))
@@ -120,6 +163,28 @@
   readPrefs();
   window.addEventListener("pageshow",e=>{if(e.persisted)readPrefs();});
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)readPrefs();});
+  // Compact original layout: grouped D-pad and face buttons, a clear
+  // center, and sizes proportional to the actual usable (safe) rectangle.
+  function compactUnit(w,h,wide,scale){
+    const base=Math.min(w/(wide?19:11),h/(wide?6.6:12),40);
+    return Math.max(12,Math.min(Math.max(25,base*scale/100),w/(wide?15:9),h/(wide?5.4:10),48));
+  }
+  function compactPoints(w,h,wide,u){
+    const bottom=h-1.24*u;
+    const cx=w-1.65*u,cy=wide?h-1.65*u:h-4.65*u;
+    const dx=wide?4.25*u:1.65*u,dy=cy;
+    return {
+      LS:[1.25*u,bottom],RS:[wide?w-4.5*u:w-1.25*u,bottom],
+      Pad0:[cx,cy+u],Pad1:[cx+u,cy],Pad2:[cx-u,cy],Pad3:[cx,cy-u],
+      Pad4:[2.25*u,.5*u],Pad5:[w-2.25*u,.5*u],
+      Pad6:[.7*u,.5*u],Pad7:[w-.7*u,.5*u],
+      Pad8:[w/2-.85*u,(wide?.5:2)*u],Pad9:[w/2+.85*u,(wide?.5:2)*u],
+      Pad10:[(wide?3.6:.8)*u,(wide?.5:2)*u],
+      Pad11:[w-(wide?3.6:.8)*u,(wide?.5:2)*u],
+      Pad12:[dx,dy-u],Pad13:[dx,dy+u],Pad14:[dx-u,dy],Pad15:[dx+u,dy],
+      Pad16:[w/2,wide?1.65*u:3.3*u]
+    };
+  }
   function toggle() {
     if (window.fogStopPad) {
       window.fogStopPad();
@@ -147,12 +212,16 @@
     <style>
     :host{all:initial;display:block;position:fixed;inset:0;z-index:2147483647;
       font:600 14px/1.2 -apple-system,system-ui,sans-serif;color:#f5f8ff;
-      --mint:#99f2d9;--line:#ffffff22;--dim:#b5c5d9;--top:calc(max(8px,env(safe-area-inset-top)) + var(--fog-immersive-offset,0px));
+      --mint:#99f2d9;--line:#ffffff22;--dim:#b5c5d9;--safe-top:max(6px,env(safe-area-inset-top,0px),var(--fog-native-top,0px));
+      --safe-left:max(8px,env(safe-area-inset-left,0px),var(--fog-native-left,0px));
+      --safe-right:max(8px,env(safe-area-inset-right,0px),var(--fog-native-right,0px));
+      --safe-bottom:max(8px,env(safe-area-inset-bottom,0px),var(--fog-native-bottom,0px));
+      --top:var(--safe-top);
       user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;}
     *,*:before,*:after{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
     [hidden]{display:none!important}
     #track,#surface,.shade{position:absolute;inset:0;touch-action:none}
-    #surface{pointer-events:none;inset:calc(var(--top) + 52px) max(10px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left))}
+    #surface{pointer-events:none;inset:calc(var(--top) + 42px) var(--safe-right) var(--safe-bottom) var(--safe-left)}
     #cursor{position:absolute;left:0;top:0;width:18px;height:18px;margin:-9px;filter:drop-shadow(0 1px 2px #000);pointer-events:none}
     #cursor:after,#cursor:before{content:"";position:absolute;background:white;border-radius:4px;left:8px;top:0;width:2px;height:18px}
     #cursor:after{transform:rotate(90deg)}
@@ -162,25 +231,34 @@
     button:active,button.active,button[aria-pressed=true],button[aria-expanded=true]{background:var(--mint);color:#082622;border-color:transparent}
     .bar,.modes,.extra,.edit,#notice{display:flex;gap:5px;align-items:center;justify-content:center}
     .bar,.extra,.edit,#notice{position:absolute;top:var(--top);left:50%;transform:translateX(-50%);font-size:13px}
-    .bar{max-width:100%}.modes{background:#0b1528e8;padding:3px;gap:1px;border-radius:16px;border:1px solid #ffffff38}
+    .bar{max-width:calc(100% - var(--safe-left) - var(--safe-right));flex-wrap:wrap;width:max-content;z-index:2}
+    .bar button,.bar output{height:34px;border-radius:12px;padding:0 9px;font-size:12px}
+    .bar #menuToggle{height:40px;min-width:40px;background:#0a1429bd}
+    .bar #menuToggle[aria-expanded=true]{background:var(--mint);color:#082622}
+    .bar.collapsed>:not(#menuToggle):not(output){display:none}
+    .bar.collapsed output{height:27px;background:#06111d8c;border:0;padding:0 8px;font-size:11px}
+    :host(.immersive) .bar{max-width:calc(100% - var(--safe-left) - var(--safe-right) - 100px)}
+    .modes{background:#0b1528e8;padding:3px;gap:1px;border-radius:16px;border:1px solid #ffffff38}
     .modes button{height:34px;background:transparent;border:0;border-radius:12px}
     .modes [aria-pressed=true]{background:var(--mint);color:#082622}
     output{font-size:12px;font-weight:550;color:#cbf9ef;font-variant-numeric:tabular-nums;cursor:default}
     #setup svg{margin-right:6px}
-    .extra{top:calc(var(--top) + 50px);width:min(94vw,512px);max-height:calc(100% - 78px);
+    .extra{top:calc(var(--top) + 76px);z-index:3;width:min(94vw,512px);max-height:calc(100% - 78px);
       flex-wrap:wrap;justify-content:center;overflow-y:auto;touch-action:pan-y;
       padding:7px;background:#081628f5;border:1px solid var(--line);border-radius:18px}
     .extra button{flex:1;min-width:47px}
-    .item{pointer-events:auto;position:absolute;touch-action:none;padding:0 2px;min-width:0;background:#0d1a2bc7;
-      border:1px solid #ffffff75;border-radius:31%;font-weight:680;box-shadow:0 2px 6px #0002;opacity:var(--opacity)}
+    .item{pointer-events:auto;position:absolute;touch-action:none;padding:0 2px;min-width:0;background:#101b2c88;
+      border:1px solid #e6efff9c;border-radius:31%;font-weight:680;box-shadow:0 1px 3px #0004;text-shadow:0 1px 3px #000;opacity:var(--opacity)}
     .item.wide{border-radius:20px}.item.active{opacity:1}
     .stick{display:grid;place-items:center;border-radius:50%;background:#10203988;border:1px solid #e3faff60;
       box-shadow:inset 0 0 0 8px #08112030}
-    .stick:before{content:"";position:absolute;inset:14%;border-radius:50%;border:1px dashed #d1e9fa55}
+    .stick:before{content:"";position:absolute;inset:16%;border-radius:50%;border:1px solid #d1e9fa50;pointer-events:none}
     .stick i{display:grid;place-items:center;position:absolute;inset:28%;border-radius:50%;background:#c9dcf9ae;
       border:1px solid #fff9;color:#122535;font-style:normal;font-size:12px;box-shadow:0 3px 12px #0004}
     .stick.active{background:#123435ae}.stick.active i{background:var(--mint)}
-    .stick span{position:absolute;bottom:9%;font-size:10px;color:white;text-shadow:0 1px 3px #000}
+    .stick span{display:none}
+    :host(.moving) .stick span{display:block;position:absolute;bottom:9%;font-size:10px;color:white}
+    :host(.virtual) .item[data-code="Pad12"],:host(.virtual) .item[data-code="Pad13"],:host(.virtual) .item[data-code="Pad14"],:host(.virtual) .item[data-code="Pad15"]{border-radius:8px;font-size:16px!important}
     #notice{top:auto;bottom:max(15px,env(safe-area-inset-bottom));background:#071224eb;color:white;max-width:40vw;
       box-shadow:0 5px 15px #0002;border-radius:13px;padding:9px 13px;text-align:center;pointer-events:none;line-height:1.35}
     #feedback{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;
@@ -191,7 +269,7 @@
     #feedback span{width:50%;font-weight:550}
     #feedback b{color:#c4d6e8;font-size:12px}
     @media(orientation:portrait){#feedback{top:39%;width:216px}}
-    .shade{background:#0309169c;display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);place-items:center;touch-action:pan-y;padding:var(--top) max(10px,env(safe-area-inset-right)) max(9px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left))}
+    .shade{background:#0309169c;display:grid;grid-template:minmax(0,1fr) / minmax(0,1fr);place-items:center;touch-action:pan-y;padding:var(--top) var(--safe-right) var(--safe-bottom) var(--safe-left)}
     .panel{border:1px solid #ffffff30;color:#f3f8ff;border-radius:23px;background:#101b2c;
       display:flex;flex-direction:column;width:min(680px,100%);height:min(440px,100%);min-height:0;min-width:0;overflow:hidden;
       box-shadow:0 12px 40px #0005;font-size:14px}
@@ -242,7 +320,7 @@
     :host(.virtual) .face.active{color:#0a1a2a;background:var(--face)}
     :host(.virtual) .stick i{font-weight:780}
     :host(.virtual) [data-code=Pad6],:host(.virtual) [data-code=Pad7]{background:linear-gradient(to top,#408f82 var(--amount,0%),#102137dc var(--amount,0%))}
-    :host(.virtual) .item.active{color:#082622}
+    :host(.virtual) .item.active{color:#082622;text-shadow:none}
     :host(.virtual) .item.active:is([data-code=Pad6],[data-code=Pad7]){color:white}
     @media(max-width:550px){.bar #setup span{display:none}.bar #setup svg{display:block;margin:auto}.modes button{font-size:12px;padding:0 6px}}
     @media(max-width:355px){.bar{gap:2px}.bar button{padding:0 4px;min-width:30px}}
@@ -250,7 +328,8 @@
     <div id="track"></div><div id="cursor"></div>
     <div id="feedback" hidden><strong>Gamepad API</strong><div><span></span><span></span></div><b>Нажмите кнопку</b></div>
     <div id="surface"></div>
-    <div class="bar">
+    <div class="bar collapsed">
+      <button id="menuToggle" aria-expanded="false" aria-label="Меню пульта">Пульт ▾</button>
       <div class="modes"><button id="direct">Мышь</button><button id="game">Игра</button><button id="virtual">Геймпад</button></div>
       <button data-key="Escape">Esc</button><button id="more" aria-expanded="false">Ещё</button>
       <button id="setup" aria-label="Настроить"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.5"><path d="M1 4h3m4 0h7M1 12h7m4 0h3"/><circle cx="6" cy="4" r="2"/><circle cx="10" cy="12" r="2"/></svg><span>Настроить</span></button>
@@ -275,7 +354,22 @@
     const orientation=()=>innerWidth>innerHeight?"wide":"tall";
     const positions=()=>profile()[orientation()];
     let x,y,buttons=0,stopped=false,noticeTimer,camTimer,prevTime,selected,drag,drawer,draft;
-    let moving=false,tab=0,rx=0,ry=0,bounds;
+    let moving=false,tab=0,rx=0,ry=0,bounds,menuOpen=false;
+    const menu=on=>{
+      menuOpen=on;
+      $(".bar").classList.toggle("collapsed",!on);
+      $("#menuToggle").setAttribute("aria-expanded",String(on));
+      $("#menuToggle").textContent=on?"Пульт ▴":"Пульт ▾";
+      if(!on)closeExtra();
+    };
+    $("#menuToggle").onclick=()=>menu(!menuOpen);
+    const applyFill=()=> {
+      // Cropping is a gamepad-only display option. Keep direct mouse mapping
+      // on the uncropped image and never alter site or rental state.
+      if(comp && prefs.fill && virtual && !draft)document.documentElement.setAttribute("data-fog-fill","");
+      else document.documentElement.removeAttribute("data-fog-fill");
+      bounds=null;
+    };
     function note(message){
       const el=$("#notice");el.textContent=message;el.hidden=false;
       clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>el.hidden=true,2300);
@@ -472,31 +566,15 @@
       return el;
     }
     function drawGamepad(p,pos,w,h,wide){
-      const spacing=Math.min(w/(wide?15.7:8.6),h/(wide?5.7:10.4),65);
-      const base=spacing*clamp(p.scale/100,.7,1.35);
-      const size=Math.max(32,base*.89);
-      // Leave room between adjacent buttons when scaling up the whole pad.
-      const step=Math.min(Math.max(spacing,size+2),w/(wide?12.8:7),h/(wide?4.6:8.6));
-      const left=1.5*step,right=w-left;
-      const bottom=h-1.6*step;
-      const cx=wide?w-1.62*step:w-1.97*step,cy=wide?h-1.65*step:h-5.3*step;
-      const dx=wide?4.7*step:1.97*step,dy=cy;
-      const points={
-        LS:[left,bottom],RS:[wide?w-4.85*step:right,bottom],
-        Pad0:[cx,cy+step],Pad1:[cx+step,cy],Pad2:[cx-step,cy],Pad3:[cx,cy-step],
-        Pad4:[2.4*step,.59*step],Pad5:[w-2.4*step,.59*step],
-        Pad6:[.8*step,.59*step],Pad7:[w-.8*step,.59*step],
-        Pad8:[w/2-step*.9,(wide?.59:2)*step],Pad9:[w/2+step*.9,(wide?.59:2)*step],
-        Pad10:[(wide?4.2:.88)*step,(wide?.59:2)*step],
-        Pad11:[w-(wide?4.2:.88)*step,(wide?.59:2)*step],
-        Pad12:[dx,dy-step],Pad13:[dx,dy+step],Pad14:[dx-step,dy],Pad15:[dx+step,dy],
-        Pad16:[w/2,wide?h-step*.65:3.26*step]
-      };
+      const base=compactUnit(w,h,wide,p.scale);
+      const size=base*.89;
+      const points=compactPoints(w,h,wide,base);
       surface.style.setProperty("--opacity",p.opacity/100);
       for(const k of p.keys){
         const el=makeKey(k),i=gpKeys.indexOf(k),scale=pos[k]?.[2]||1;
-        const len=stick(k)?base*2.68:size;
-        const ew=clamp(len*(i>=4&&i<=9?1.54:1)*scale,30,w),eh=clamp(len*scale,30,h);
+        const len=stick(k)?base*2.18:size;
+        const minimum=Math.min(22,size);
+        const ew=clamp(len*(i>=4&&i<=9?1.40:1)*scale,minimum,w),eh=clamp(len*scale,minimum,h);
         const [px,py]=points[k];
         const left=pos[k]?pos[k][0]*(w-ew):clamp(px-ew/2,0,w-ew);
         const top=pos[k]?pos[k][1]*(h-eh):clamp(py-eh/2,0,h-eh);
@@ -567,7 +645,9 @@
     function redraw(){
       releaseAll();closeExtra();
       host.classList.toggle("virtual",virtual);
+      host.classList.toggle("immersive",document.documentElement.hasAttribute("data-fog-immersive"));
       if(!draft)syncPad(virtual);
+      applyFill();
       $("#virtual").textContent=virtual&&linked&&padState==="polled"&&!local?"Геймпад ✓":"Геймпад";
       if(local&&virtual)status.textContent="Тест";
       $("#virtual").setAttribute("aria-pressed",String(virtual));
@@ -585,6 +665,7 @@
     function mode(useDirect,usePad=false){
       virtual=usePad;
       direct=useDirect;
+      menu(false);
       redraw();
       if(virtual){
         if(padState!=="pending"&&padState!=="error")note("Геймпад · два аналоговых стика");
@@ -736,6 +817,10 @@
         const s=siteStats();
         const header=document.createElement("h4");header.textContent=s||"Статистика МТС появится при трансляции";body.append(header);
         switcher("Пинг и FPS","showStats");
+        if(comp){
+          switcher("Заполнить экран (геймпад)","fill");
+          paragraph("В полноэкранном режиме заполнение убирает боковые полосы ценой обрезки краёв кадра. Для мыши используется полный кадр.");
+        }
         paragraph("«Скорость» снижает качество, «Качество» повышает. Оба режима отключают автовыбор. Настройки МТС применяются сразу.");
         const actions=document.createElement("div");actions.className="options";actions.style.marginTop="12px";body.append(actions);
         const info=paragraph(local?"Настройки МТС доступны в активной трансляции.":"60 FPS требует более стабильного соединения. Пинг зависит от сети и выбранного ПК.");
@@ -785,6 +870,7 @@
       if(!draft)return;
       if(save)persist();
       else{prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;}
+      menu(false);
       draft=null;selected=null;moving=false;panel.hidden=true;redraw();
       if(save && (!virtual || !["pending","error"].includes(padState)))note(presets[profileName()][0]+" · сохранено");
     }
@@ -838,7 +924,7 @@
     function stop(){
       if(stopped)return;
       stopped=true;
-      releaseAll();syncPad(false);clearInterval(timer);clearTimeout(noticeTimer);
+      releaseAll();syncPad(false);document.documentElement.removeAttribute("data-fog-fill");clearInterval(timer);clearTimeout(noticeTimer);
       if(draft){prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;}
       controller=null;
       window.removeEventListener("blur",releaseAll);
@@ -861,7 +947,7 @@
     document.addEventListener("fullscreenchange",mount);
     document.addEventListener("webkitfullscreenchange",mount);
     window.fogStopPad=stop;
-    controller={editing:()=>!!draft,redraw,note};
+    controller={editing:()=>!!draft,redraw,note,layout:center};
     point();mode(direct,virtual);
     refreshLauncher();stats();
     return "on";

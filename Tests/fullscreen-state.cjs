@@ -2,11 +2,11 @@
 const vm=require("node:vm"),assert=require("node:assert/strict"),fs=require("node:fs");
 const code=fs.readFileSync("App/Web/remote.js","utf8");
 function page(url){
-  const attributes=new Set(),styles=new Set(),location=new URL(url);
-  const el=()=>({style:{},setAttribute(){},addEventListener(){},remove(){styles.delete(this);}});
+  const attributes=new Set(),styles=new Set(),meta=new Set(),location=new URL(url);
+  const el=tag=>({tag,style:{},setAttribute(){},addEventListener(){},remove(){styles.delete(this);meta.delete(this);}});
   const document={
     documentElement:{setAttribute(k){attributes.add(k)},removeAttribute(k){attributes.delete(k)}},
-    createElement:el,head:{append(e){styles.add(e)}},querySelector(){return null},addEventListener(){}
+    createElement:el,head:{append(e){(e.tag==="meta"?meta:styles).add(e)}},querySelector(){return null},addEventListener(){}
   };
   const window={addEventListener(){}};
   const context={window,document,location,localStorage:{getItem(){return null}},setInterval(){return 1},clearInterval(){},console};
