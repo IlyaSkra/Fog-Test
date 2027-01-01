@@ -305,6 +305,13 @@ static NSURL *pastedURL(NSString *value) {
             inContentWorld:[WKContentWorld pageWorld]];
         [config.userContentController addUserScript:input];
     }
+    NSString *network = script(@"network");
+    if (network.length) {
+        WKUserScript *probe = [[WKUserScript alloc] initWithSource:network
+            injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES
+            inContentWorld:[WKContentWorld pageWorld]];
+        [config.userContentController addUserScript:probe];
+    }
     NSString *controls = script(@"remote");
     if (controls.length) {
         WKUserScript *pad = [[WKUserScript alloc] initWithSource:controls
@@ -369,6 +376,17 @@ static NSURL *pastedURL(NSString *value) {
                         inFrame:nil inContentWorld:[WKContentWorld defaultClientWorld]
                         completionHandler:^(id result, NSError *err) {
                             [self showTitle:@"Стабильный поток" text:(!err && [result isKindOfClass:[NSString class]]) ? result : @"Настройка недоступна."
+                                accept:@"ОК" cancel:NO reply:nil];
+                        }];
+                }]];
+        }
+        if (streamURL(self.browser.URL)) {
+            [box addAction:[UIAlertAction actionWithTitle:@"Возобновить видео" style:UIAlertActionStyleDefault
+                handler:^(UIAlertAction *action) {
+                    [self.browser callAsyncJavaScript:@"return await (window.fogTryResumeVideo?.() || 'Функция недоступна.')"
+                        arguments:[NSDictionary dictionary] inFrame:nil inContentWorld:[WKContentWorld defaultClientWorld]
+                        completionHandler:^(id result, NSError *err) {
+                            [self showTitle:@"Возврат видео" text:(!err && [result isKindOfClass:[NSString class]]) ? result : @"Не удалось возобновить видео."
                                 accept:@"ОК" cancel:NO reply:nil];
                         }];
                 }]];

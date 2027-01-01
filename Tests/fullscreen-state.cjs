@@ -9,7 +9,7 @@ function page(url){
     createElement:el,head:{append(e){(e.tag==="meta"?meta:styles).add(e)}},querySelector(){return null},querySelectorAll(){return []},addEventListener(){}
   };
   const window={addEventListener(){}};
-  const context={window,document,location,localStorage:{getItem(){return null}},setInterval(){return 1},clearInterval(){},console};
+  const context={window,document,location,performance:{now:()=>0},localStorage:{getItem(){return null}},setInterval(){return 1},clearInterval(){},console};
   const status=vm.runInNewContext(code,context);
   return {status,styles,attributes,window};
 }

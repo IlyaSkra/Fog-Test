@@ -166,10 +166,10 @@
   // No network requests: use the player's own displayed RTT and browser
   // playback counters. Dropped video frames are not WebRTC packet loss.
   function createStreamMeter(){
-    let prev=null,seen=false,streak=0,stalls=0,samples=[];
+    let prev=null,seen=false,streak=0,stalls=0,freezeStreak=0,samples=[];
     return {
-      reset(){prev=null;seen=false;streak=0;stalls=0;samples=[];},
-      breakWindow(){prev=null;streak=0;samples=[];},
+      reset(){prev=null;seen=false;streak=0;stalls=0;freezeStreak=0;samples=[];},
+      breakWindow(){prev=null;streak=0;freezeStreak=0;samples=[];},
       sample(now,total,dropped,ping){
         const valid=Number.isFinite(total)&&total>=0;
         const current={now,total,dropped,ping};
@@ -182,16 +182,17 @@
           const d=Number.isFinite(dropped)&&Number.isFinite(prev.dropped)?dropped-prev.dropped:null;
           if(delta>0&&d!==null&&d>=0&&d<=delta)dropRate=d/delta;
           stalled=seen&&delta===0;
-          if(stalled)stalls++;
+          if(stalled){stalls++;freezeStreak++;}
+          else freezeStreak=0;
           if(seen&&(stalled||(delta>=12&&dropRate!==null&&dropRate>=.15)))streak++;
           else streak=0;
-        }else{streak=0;samples=[];if(delta!==null&&delta<0)seen=false;}
+        }else{streak=0;freezeStreak=0;samples=[];if(delta!==null&&delta<0)seen=false;}
         if(valid&&total>0)seen=true;
         if(comparable&&Number.isFinite(ping)){
           samples.push(ping);if(samples.length>6)samples.shift();
         }
         prev=current;
-        return {fps,dropRate,stalled,stalls,streak,seen,
+        return {fps,dropRate,stalled,stalls,streak,freezeStreak,seen,
           swing:samples.length>=3?Math.max(...samples)-Math.min(...samples):null,
           bad:seen&&streak>=3};
       }
@@ -203,6 +204,35 @@
   let monitoredVideo=null,monitoredSource=null,networkTimer=null,networkNow=null;
   let awakeSent=null,lastAwakeMessage=-Infinity,autoGuard=false,autoTried=false,guardNote="";
   const finite=n=>Number.isFinite(n)?n:null;
+  const isOffline=()=>typeof navigator!=="undefined"&&navigator.onLine===false;
+  const rtcStates=new Set(["new","checking","connecting","connected","completed","disconnected","failed","closed"]);
+  let rtc=null,rtcAt=-Infinity,networkView=null;
+  const history=[];
+  function appendHistory(now,values){
+    history.push({time:now,...values});
+    while(history.length>60||history[0]?.time<now-120000)history.shift();
+  }
+  function chartPath(values,key,now,max,width=280,height=38){
+    let d="",pen=false;
+    for(const entry of values){
+      const v=entry[key],x=(entry.time-(now-120000))*width/120000;
+      if(!Number.isFinite(v)||x<0||x>width){pen=false;continue;}
+      const y=height-Math.min(max,Math.max(0,v))*height/max;
+      d+=(pen?" L":"M")+x.toFixed(1)+" "+y.toFixed(1);pen=true;
+    }
+    return d;
+  }
+  document.addEventListener("fog-network-result",e=>{
+    if(!comp||document.hidden||typeof e.data!=="string"||e.data.length>600)return;
+    try{
+      const data=JSON.parse(e.data);
+      const metric=(v,max)=>Number.isFinite(v)&&v>=0&&v<=max?v:null;
+      rtc={state:rtcStates.has(data.state)?data.state:null,ice:rtcStates.has(data.ice)?data.ice:null,
+        kbps:metric(data.kbps,10000000),loss:metric(data.loss,100),jitter:metric(data.jitter,60000)};
+      rtcAt=performance.now();
+    }catch{}
+  });
+  const currentRTC=()=>performance.now()-rtcAt<=6500?rtc:null;
   function siteMetric(id,regex){
     if(!comp)return null;
     const match=document.getElementById(id)?.textContent?.match(regex);
@@ -221,6 +251,9 @@
     return window.fogSource || (comp?document.querySelector("video#stream"):
       [...document.querySelectorAll("video")].find(v=>v.srcObject?.getVideoTracks?.().some(t=>t.readyState==="live"))) || null;
   }
+  function liveTrack(v){
+    return v?.srcObject?.getVideoTracks?.().find(t=>t.readyState==="live"&&t.enabled!==false)||null;
+  }
   function streamActive(v){
     if(!v||document.hidden||v.paused||v.ended||v.error||!v.isConnected)return false;
     const tracks=v.srcObject?.getVideoTracks?.();
@@ -228,7 +261,7 @@
     return !v.srcObject&&!Number.isFinite(v.duration)&&v.readyState>=2&&v.videoWidth>0;
   }
   function requestSpeed(){
-    if(!comp||!streamActive(streamVideo()))return "Сначала откройте активную трансляцию.";
+    if(!comp||!streamActive(streamVideo())||isOffline())return "Сначала откройте активную трансляцию.";
     const el=document.querySelector("#exampleModal #speed-button.settings_buttons");
     if(!el?.isConnected||el.disabled||el.hasAttribute("href")||
         el.getAttribute("aria-disabled")==="true"||getComputedStyle(el).pointerEvents==="none")
@@ -244,56 +277,134 @@
     meter.breakWindow();
     return autoGuard;
   }
+  let resumeEnabled=false,resumeBusy=false,offlineCandidate=null,lastPlaying=null;
+  let connectionStatus="waiting",troubleSince=null,lastRecovery=null,recoveries=0,recoveryNote="";
+  const statusLabels={waiting:"Ожидаем видеопоток",offline:"Нет доступа к сети по данным iOS",
+    connecting:"WebRTC устанавливает связь",disconnected:"WebRTC прерван, ожидаем МТС",
+    failed:"WebRTC не подключён",ended:"Видеодорожка завершена",error:"Ошибка видео",
+    paused:"Видео на паузе",stall:"Не обнаружены новые кадры",poor:"Повторяются пропуски кадров",
+    playing:"Кадры поступают",measuring:"Поток открыт, измеряем кадры"};
+  const troubleCodes=new Set(["offline","disconnected","failed","ended","error","stall","poor"]);
+  function connectionCode(video,state,peer){
+    if(isOffline())return "offline";
+    if(peer?.state==="failed"||peer?.ice==="failed"||peer?.state==="closed")return "failed";
+    if(peer?.state==="disconnected"||peer?.ice==="disconnected")return "disconnected";
+    if(video?.error)return "error";
+    if(peer?.state==="connecting"||peer?.ice==="checking")return "connecting";
+    const tracks=video?.srcObject?.getVideoTracks?.();
+    if(video?.ended||(tracks?.length&&!tracks.some(t=>t.readyState==="live")))return "ended";
+    if(!video||(!video.srcObject&&!streamActive(video)))return "waiting";
+    if(video.paused)return "paused";
+    if(state?.freezeStreak>=2)return "stall";
+    if(state?.bad)return "poor";
+    if(Number.isFinite(state?.fps)&&state.fps>0)return "playing";
+    return "measuring";
+  }
+  function recordStatus(code){
+    const now=performance.now();
+    if(troubleCodes.has(code)&&troubleSince===null)troubleSince=now;
+    if(code==="playing"&&troubleSince!==null){
+      lastRecovery=Math.max(0,now-troubleSince);troubleSince=null;recoveries++;
+      controller?.note("Кадры снова поступают");
+    }
+    connectionStatus=code;
+  }
+  function setResume(on){resumeEnabled=!!on;offlineCandidate=null;return resumeEnabled;}
+  async function tryResumeVideo(candidate=null){
+    if(!networkWorld||isOffline()||document.hidden)return "Сеть недоступна или плеер скрыт. Дождитесь возврата связи.";
+    if(resumeBusy)return "Попытка воспроизведения уже выполняется.";
+    const v=streamVideo(),track=liveTrack(v),peer=currentRTC();
+    if(!v?.isConnected||!track||v.ended||v.error||
+        ["failed","closed"].includes(peer?.state)||peer?.ice==="failed")
+      return "Нет живой видеодорожки. Проверьте текущую сессию в интерфейсе МТС; Fog Test не запускает новую аренду.";
+    if(candidate&&(candidate.video!==v||candidate.source!==v.srcObject||performance.now()-candidate.time>60000))
+      return "Исходный поток изменился или прошло слишком много времени.";
+    if(document.querySelector("dialog[open],.modal.show"))return "Сначала закройте диалог МТС.";
+    if(!v.paused)return "Плеер уже воспроизводит. Если связь прервалась, дождитесь восстановления МТС.";
+    resumeBusy=true;
+    let timer;
+    try{
+      const result=await Promise.race([Promise.resolve(v.play()).then(()=>"ok",()=>"error"),
+        new Promise(resolve=>{timer=setTimeout(()=>resolve("timeout"),5000);})]);
+      return result==="ok"?"Возобновление запрошено. Ждём новые кадры.":
+        result==="timeout"?"Плеер пока не ответил. Не перезапускаем сеанс автоматически.":
+        "WebKit не возобновил видео. Коснитесь видеоплеера на странице МТС.";
+    }catch{return "Возобновить видео не удалось. Проверьте текущую сессию МТС.";}
+    finally{clearTimeout(timer);resumeBusy=false;}
+  }
+  async function onNetworkReturn(){
+    const candidate=offlineCandidate;offlineCandidate=null;meter.breakWindow();
+    if(resumeEnabled&&candidate){
+      recoveryNote=await tryResumeVideo(candidate);
+      controller?.note(recoveryNote);
+    }
+    sampleNetwork();
+  }
+  function onNetworkLoss(){
+    if(lastPlaying&&performance.now()-lastPlaying.time<=6000){
+      offlineCandidate={...lastPlaying,time:performance.now()};
+    }else offlineCandidate=null;
+    meter.breakWindow();sampleNetwork();
+  }
   function sampleNetwork(){
     const video=streamVideo(),source=video?.srcObject||null;
     if(video!==monitoredVideo||source!==monitoredSource){
-      monitoredVideo=video;monitoredSource=source;meter.reset();networkNow=null;
+      monitoredVideo=video;monitoredSource=source;meter.reset();networkNow=null;rtc=null;rtcAt=-Infinity;
     }
+    if(comp&&!document.hidden&&typeof InputEvent==="function")
+      document.dispatchEvent(new InputEvent("fog-network-probe",{data:"sample"}));
     const active=streamActive(video);
     notifyAwake(active);
-    if(!active){
-      meter.breakWindow();
-      networkNow=null;
+    const now=performance.now(),peer=currentRTC();
+    if(!active||isOffline()){
+      meter.breakWindow();networkNow=null;
+      recordStatus(connectionCode(video,null,peer));
+      if(!document.hidden)appendHistory(now,{status:connectionStatus,ping:null,fps:null,drop:null,kbps:null,loss:null,jitter:null});
+      networkView?.();
       return;
     }
+    if(liveTrack(video))lastPlaying={video,source,time:now};
     let q;try{q=video.getVideoPlaybackQuality?.();}catch{}
     const total=finite(q?.totalVideoFrames??video.webkitDecodedFrameCount);
     const dropped=finite(q?.droppedVideoFrames);
     const ping=siteMetric("stats-row-ping",/ping\s*:\s*(\d{1,5})\s*ms/i);
     const remoteFPS=siteMetric("stats-row-fps",/fps\s*:\s*(\d{1,3})/i);
-    const state=meter.sample(performance.now(),total,dropped,ping);
+    const state=meter.sample(now,total,dropped,ping);
     networkNow={...state,ping,remoteFPS,width:video.videoWidth,height:video.videoHeight};
-    // Opt-in, one-way and at most one attempt per activation. Never refresh,
-    // start a rental, change ICE, or automatically change frame rate.
-    if(autoGuard&&!autoTried&&state.bad&&!document.querySelector("dialog[open],.modal.show")&&!controller?.editing()){
-      autoTried=true;
-      guardNote=requestSpeed();
-      controller?.note(guardNote);
+    recordStatus(connectionCode(video,state,peer));
+    appendHistory(now,{status:connectionStatus,ping,fps:state.fps,drop:state.dropRate===null?null:state.dropRate*100,
+      kbps:peer?.kbps??null,loss:peer?.loss??null,jitter:peer?.jitter??null});
+    // Opt-in one-way quality fallback, never restart an active rental.
+    if(autoGuard&&!autoTried&&state.bad&&!["offline","disconnected","failed"].includes(connectionStatus)&&!document.querySelector("dialog[open],.modal.show")&&!controller?.editing()){
+      autoTried=true;guardNote=requestSpeed();controller?.note(guardNote);
     }
+    networkView?.();
   }
   function networkReport(){
     if(!networkWorld)return "Откройте веб-трансляцию МТС.";
-    if(!networkNow)return "Активный видеопоток пока не обнаружен. Подключение выполняет МТС.";
-    const n=networkNow;
-    const rows=[
-      n.width&&n.height?"Видео: "+n.width+" × "+n.height:"Размер кадра пока неизвестен",
-      "Пинг МТС: "+(n.ping===null?"нет данных":n.ping+" мс"),
-      "FPS удалённого ПК: "+(n.remoteFPS===null?"нет данных":n.remoteFPS),
-      "Кадры браузера/с: "+(n.fps===null?"ожидание замера":Math.round(n.fps)),
-      "Пропуски кадров: "+(n.dropRate===null?"нет данных":Math.round(n.dropRate*100)+"%"),
-      "Разброс пинга: "+(n.swing===null?"ожидание замера":n.swing+" мс"),
-      "Интервалы без новых кадров (около 2 с): "+n.stalls,
-      n.stalled?"В последнем интервале новые кадры не обнаружены.":
-        n.bad?"Несколько интервалов с пропусками кадров.":"Последний замер: "+(n.fps===null?"недостаточно данных":n.fps>0?"кадры поступают":"новые кадры не обнаружены"),
-      autoGuard?(autoTried?guardNote:"Автостабилизация ждёт нескольких проблемных замеров."):"Автостабилизация выключена."
-    ];
+    const n=networkNow,peer=currentRTC(),rows=[statusLabels[connectionStatus]];
+    const metric=(x,suffix,digits=0)=>Number.isFinite(x)?x.toFixed(digits)+suffix:"нет данных";
+    if(n){
+      rows.push(n.width&&n.height?"Видео: "+n.width+" × "+n.height:"Размер кадра пока неизвестен",
+        "Пинг МТС: "+metric(n.ping," мс"),"FPS удалённого ПК: "+metric(n.remoteFPS,""),
+        "Кадры браузера/с: "+metric(n.fps,""),"Пропуски кадров браузера: "+metric(n.dropRate===null?null:n.dropRate*100,"%"),
+        "Разброс пинга: "+metric(n.swing," мс"),"Интервалы без новых кадров (около 2 с): "+n.stalls);
+    }
+    if(peer?.state||peer?.ice)rows.push("WebRTC: "+[peer.state,peer.ice].filter(Boolean).join(" / "));
+    rows.push("Входящий видеобитрейт: "+metric(peer?.kbps==null?null:peer.kbps/1000," Мбит/с",2),
+      "Потери видеопакетов: "+metric(peer?.loss,"%",2),"RTP-джиттер: "+metric(peer?.jitter," мс",1));
+    if(lastRecovery!==null)rows.push("Возврат кадров: "+(lastRecovery/1000).toFixed(1)+" с от обнаружения сбоя. Восстановлений: "+recoveries);
+    else if(troubleSince!==null)rows.push("Сбой наблюдается "+Math.round((performance.now()-troubleSince)/1000)+" с.");
+    if(recoveryNote)rows.push(recoveryNote);
+    rows.push(autoGuard?(autoTried?guardNote:"Автостабилизация ждёт нескольких проблемных замеров."):"Автостабилизация выключена.");
     return rows.join("\n");
   }
   window.fogNetworkReport=networkReport;
   window.fogNetworkSpeed=()=>{setGuard(false);return requestSpeed();};
+  window.fogTryResumeVideo=()=>tryResumeVideo();
   if(networkWorld){
     const startNetwork=()=>{if(networkTimer===null){networkTimer=setInterval(sampleNetwork,2000);sampleNetwork();}};
-    const stopNetwork=()=>{if(networkTimer!==null){clearInterval(networkTimer);networkTimer=null;}meter.breakWindow();networkNow=null;notifyAwake(false,true);};
+    const stopNetwork=()=>{if(networkTimer!==null){clearInterval(networkTimer);networkTimer=null;}meter.breakWindow();networkNow=null;offlineCandidate=null;lastPlaying=null;rtc=null;rtcAt=-Infinity;notifyAwake(false,true);};
     document.addEventListener("visibilitychange",()=>{
       if(document.hidden){meter.breakWindow();networkNow=null;notifyAwake(false,true);}
       else{meter.breakWindow();sampleNetwork();}
@@ -304,6 +415,8 @@
         else notifyAwake(true);
       }
     },true);
+    window.addEventListener("offline",onNetworkLoss);
+    window.addEventListener("online",onNetworkReturn);
     window.addEventListener("pagehide",stopNetwork);
     window.addEventListener("pageshow",e=>{if(e.persisted)startNetwork();});
     startNetwork();
@@ -430,6 +543,13 @@
     .panel button[aria-pressed=true],button.primary{color:#092820;background:var(--mint)}
     .panel button.soft{border:0;background:none;color:var(--dim);padding:0 6px}
     .panel footer{border-top:1px solid var(--line)}.panel footer #place{margin-left:auto}
+    .networkGraphs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:8px 0}
+    .networkGraphs section{background:#091729;border:1px solid #ffffff20;border-radius:12px;padding:8px;min-width:0}
+    .networkGraphs b,.networkGraphs small{display:block;font-size:11px;line-height:1.35}
+    .networkGraphs small{color:#b4c9d9;margin-top:3px}
+    .networkGraphs svg{display:block;width:100%;height:38px;margin-top:5px;background:linear-gradient(transparent 48%,#ffffff18 50%,transparent 52%);overflow:visible}
+    .body details{margin:8px 0;border:1px solid var(--line);border-radius:11px;padding:8px}
+    .body summary{cursor:pointer;color:#d4e8fb;font-size:13px;font-weight:650;touch-action:manipulation}
     .profiles{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
     .profiles button{padding:8px 11px;flex-direction:column;align-items:flex-start;height:57px;gap:6px}
     .profiles small{opacity:.79;font-size:11px;font-weight:520}
@@ -920,7 +1040,7 @@
       return [ping?ping+" мс":"",fps?fps+" FPS":""].filter(Boolean).join(" · ");
     }
     function selectTab(index){
-      tab=index;
+      networkView=null;tab=index;
       body.replaceChildren();body.scrollTop=0;setTitle();
       $(".panel nav").querySelectorAll("button").forEach((b,i)=>b.setAttribute("aria-selected",i===tab));
       if(tab===0){
@@ -965,9 +1085,57 @@
         const s=siteStats();
         const header=document.createElement("h4");header.textContent=s||"Статистика МТС появится при трансляции";body.append(header);
         if(networkWorld){
-          const diagnostic=paragraph(networkReport());
-          diagnostic.style.whiteSpace="pre-line";
-          button(body,"Обновить показатели",()=>{diagnostic.textContent=networkReport();});
+          const actions=document.createElement("div");actions.className="options";body.append(actions);
+          const recover=button(actions,"Возобновить видео",async()=>{
+            recover.disabled=true;recoveryNote=await tryResumeVideo();recover.disabled=false;
+            note(recoveryNote);networkView?.();
+          });
+          const autoResume=button(actions,"",()=>{
+            setResume(!resumeEnabled);reflectResume();
+          });
+          const reflectResume=()=>{
+            autoResume.textContent="Автовозврат видео · "+(resumeEnabled?"Вкл":"Выкл");
+            autoResume.setAttribute("aria-pressed",String(resumeEnabled));
+          };
+          reflectResume();
+          paragraph("Возобновляет лишь существующую видеодорожку после возврата сети. Не открывает новую аренду.");
+          const details=document.createElement("details"),summary=document.createElement("summary"),diagnostic=document.createElement("p");
+          summary.textContent="Подробные показатели";diagnostic.style.whiteSpace="pre-line";
+          details.append(summary,diagnostic);body.append(details);
+          const charts=document.createElement("details"),chartTitle=document.createElement("summary"),grid=document.createElement("div");
+          chartTitle.textContent="Графики · последние 2 минуты";
+          grid.className="networkGraphs";charts.append(chartTitle,grid);body.append(charts);
+          const specs=[["ping","Пинг МТС","мс",100,"#7dded3"],["fps","Кадры браузера/с","",60,"#9fcbff"],
+            ["kbps","Входящий битрейт","кбит/с",1000,"#a5e8a9"],["loss","Потери видеопакетов","%",1,"#ffb48c"],
+            ["drop","Пропуски кадров","%",5,"#f8cb78"],["jitter","RTP-джиттер","мс",10,"#bca9ff"]];
+          const graphs=specs.map(([key,title,unit,min,color])=>{
+            const card=document.createElement("section"),label=document.createElement("b"),value=document.createElement("small");
+            label.textContent=title;
+            const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+            svg.setAttribute("viewBox","0 0 280 38");svg.setAttribute("role","img");svg.setAttribute("aria-label",title+" за две минуты");
+            const path=document.createElementNS(svg.namespaceURI,"path");
+            path.setAttribute("fill","none");path.setAttribute("stroke",color);path.setAttribute("stroke-width","1.8");
+            path.setAttribute("vector-effect","non-scaling-stroke");svg.append(path);
+            card.append(label,value,svg);grid.append(card);
+            return {key,unit,min,value,path};
+          });
+          networkView=()=>{
+            if(panel.hidden||tab!==3)return;
+            header.textContent=statusLabels[connectionStatus]+" · "+(siteStats()||"");
+            if(details.open)diagnostic.textContent=networkReport();
+            if(charts.open){
+              const now=performance.now(),recent=history.filter(e=>now-e.time<=120000);
+              for(const g of graphs){
+                const values=recent.map(e=>e[g.key]).filter(Number.isFinite);
+                const max=Math.max(g.min,...values),last=recent.at(-1)?.[g.key];
+                g.path.setAttribute("d",chartPath(recent,g.key,now,max));
+                g.value.textContent=Number.isFinite(last)?last.toFixed(g.key==="loss"?2:0)+" "+g.unit+" · пик "+Math.max(...values).toFixed(g.key==="loss"?2:0):"Нет данных";
+              }
+            }
+          };
+          details.addEventListener("toggle",()=>networkView?.());
+          charts.addEventListener("toggle",()=>networkView?.());
+          networkView();
         }
         if(comp){
           const protection=button(body,"",()=>{
@@ -1033,6 +1201,7 @@
     }
     function endEdit(save){
       if(!draft)return;
+      networkView=null;
       if(save)persist();
       else{prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;}
       menu(false);
@@ -1078,7 +1247,9 @@
       if(!target.isConnected){stop();return;}
       const text=local?(virtual?"Тест":(target.dataset.key || "Тест")):(siteStats()||
         (target.tagName==="VIDEO"?(target.paused?"Пауза":target.videoWidth+"×"+target.videoHeight):"Canvas"));
-      const display=networkNow?.stalled&&!local?text+" · Нет кадров":text;
+      const shortStatus={offline:"Нет сети",disconnected:"Связь прервана",failed:"Обрыв RTC",stall:"Нет кадров",poor:"Пропуски",paused:"Пауза"};
+      const issue=!local&&networkWorld?shortStatus[connectionStatus]:null;
+      const display=issue?text+" · "+issue:text;
       if(status.textContent!==display)status.textContent=display;
       if(virtual && linked && !local){
         const title=padState==="polled"?"Геймпад ✓":"Геймпад";
@@ -1089,7 +1260,7 @@
     function center(){bounds=null;x=y=undefined;point();redraw();}
     function stop(){
       if(stopped)return;
-      stopped=true;
+      stopped=true;networkView=null;
       releaseAll();syncPad(false);document.documentElement.removeAttribute("data-fog-fill");clearInterval(timer);clearTimeout(noticeTimer);
       if(draft){prefs=parse(draft.prefs);direct=draft.direct;virtual=draft.virtual;}
       controller=null;
